@@ -2362,6 +2362,31 @@ def _pill(label: str, kind: str) -> str:
     return f'<span class="qc-pill qc-pill-{kind}">{icon} {label}</span>'
 
 
+def _timestamp_to_seconds(ts_str: str) -> int:
+    """Converts 'HH:MM:SS.mmm' or 'MM:SS' into integer seconds for st.video(start_time=...)."""
+    clean = ts_str.strip().strip("[]")
+    parts = clean.split(":")
+    try:
+        if len(parts) == 3:
+            h, m, s = int(parts[0]), int(parts[1]), float(parts[2])
+            return max(0, int(h * 3600 + m * 60 + s))
+        if len(parts) == 2:
+            m, s = int(parts[0]), float(parts[1])
+            return max(0, int(m * 60 + s))
+        return max(0, int(float(clean)))
+    except ValueError:
+        return 0
+
+
+def _resolve_session_video(ctrl: QueryCamController, session_id: str) -> str | None:
+    """Returns the processed (YOLO bounding-box) video if available; otherwise
+    falls back to the browser-playable uploaded preview video."""
+    processed = ctrl.get_processed_video_path(session_id)
+    if processed:
+        return processed
+    return st.session_state.get("_active_preview_path")
+
+
 def render_system_status_sidebar(ctrl: QueryCamController) -> None:
     if st.button("🔄 Refresh status", use_container_width=True):
         st.rerun()
@@ -2556,6 +2581,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
         st.markdown("**Uploaded video**")
         with st.spinner("Preparing preview..."):
             preview_path = _ensure_browser_playable(dest_path)
+        st.session_state["_active_preview_path"] = preview_path
         st.video(preview_path)
 
         render_full_video = st.checkbox(
@@ -2585,6 +2611,8 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                 st.success(f"{result.message} ({result.keyframe_count} keyframes indexed "
                            f"of {result.total_frames} sampled frames)")
                 st.session_state.active_session_id = result.session_id
+                st.session_state["_query_video_seek_sec"] = 0
+                st.session_state["_query_video_seek_label"] = None
             else:
                 st.error(result.message)
 
@@ -2634,11 +2662,39 @@ def render_query_tab(ctrl: QueryCamController) -> None:
     session_id = st.session_state.active_session_id
     st.caption(f"Active session: `{session_id}`")
 
-    for msg in st.session_state.get("chat_display", []):
-        with st.chat_message(msg["role"]):
-            st.write(msg["content"])
-            if msg.get("timestamps"):
-                st.caption("Timestamps: " + ", ".join(msg["timestamps"]))
+    # Side-by-side layout: Left = Chat & Clickable Timestamps | Right = Evidence Video Player
+    col_chat, col_video = st.columns([1.35, 1], gap="large")
+
+    with col_chat:
+        for msg_idx, msg in enumerate(st.session_state.get("chat_display", [])):
+            with st.chat_message(msg["role"]):
+                st.write(msg["content"])
+                timestamps = msg.get("timestamps") or []
+                if timestamps:
+                    st.caption("🎯 Click a timestamp to jump to that moment in the video:")
+                    btn_cols = st.columns(min(len(timestamps), 4))
+                    for t_idx, ts in enumerate(timestamps):
+                        with btn_cols[t_idx % len(btn_cols)]:
+                            if st.button(
+                                f"▶ {ts}",
+                                key=f"seek_{session_id}_{msg_idx}_{t_idx}_{ts}",
+                                use_container_width=True,
+                            ):
+                                st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(ts)
+                                st.session_state["_query_video_seek_label"] = ts
+
+    with col_video:
+        st.markdown("##### 🎬 Evidence Video Player")
+        video_path = _resolve_session_video(ctrl, session_id)
+        seek_sec = st.session_state.get("_query_video_seek_sec", 0)
+        seek_label = st.session_state.get("_query_video_seek_label")
+
+        if video_path:
+            if seek_label:
+                st.info(f"⏱ Jumped to timestamp **{seek_label}** ({seek_sec}s)")
+            st.video(video_path, start_time=seek_sec)
+        else:
+            st.caption("No playable video found for this session.")
 
     query_text = st.chat_input("Ask a question about this footage ...")
     if query_text:
@@ -2666,7 +2722,11 @@ def render_query_tab(ctrl: QueryCamController) -> None:
 
         if result.success:
             st.session_state.chat_display.append(
-                {"role": "assistant", "content": result.answer, "timestamps": result.timestamps})
+                {"role": "assistant", "content": result.answer, "timestamps": result.timestamps}
+            )
+            if result.timestamps:
+                st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(result.timestamps[0])
+                st.session_state["_query_video_seek_label"] = result.timestamps[0]
         else:
             st.session_state.chat_display.append({"role": "assistant", "content": f"⚠️ {result.message}"})
         st.rerun()
@@ -2787,7 +2847,16 @@ def main() -> None:
 
         if st.button("Log out"):
             ctrl.auth.logout(st.session_state.get("session_token", ""))
-            for key in ("user_id", "username", "session_token", "active_session_id", "chat_display"):
+            for key in (
+                "user_id",
+                "username",
+                "session_token",
+                "active_session_id",
+                "chat_display",
+                "_active_preview_path",
+                "_query_video_seek_sec",
+                "_query_video_seek_label",
+            ):
                 st.session_state.pop(key, None)
             st.rerun()
 
