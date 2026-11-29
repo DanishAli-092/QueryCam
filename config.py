@@ -45,25 +45,31 @@ class PipelineConfig:
     target_fps: int = 5
     frame_size: tuple[int, int] = (640, 640)
     motion_diff_threshold: float = 5.0
+    motion_pixel_diff_threshold: int = 25
+    motion_area_ratio: float = 0.04   #0.03 discard 75% frames 
     min_keyframe_reduction_pct: float = 0.60
 
     yolo_confidence_threshold: float = 0.45
+    # yolo_classes: tuple[str, ...] = (
+    #     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
+    #     "truck", "boat", "traffic light", "fire hydrant", "stop sign",
+    #     "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
+    #     "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
+    #     "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard",
+    #     "sports ball", "kite", "baseball bat", "baseball glove", "skateboard",
+    #     "surfboard", "tennis racket", "bottle", "wine glass", "cup", "fork",
+    #     "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    #     "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    #     "couch", "potted plant", "bed", "dining table", "toilet", "tv",
+    #     "laptop", "mouse", "remote", "keyboard", "cell phone", "microwave",
+    #     "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase",
+    #     "scissors", "teddy bear", "hair drier", "toothbrush",
+    # )
     yolo_classes: tuple[str, ...] = (
-        "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
-        "truck", "boat", "traffic light", "fire hydrant", "stop sign",
-        "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
-        "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
-        "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard",
-        "sports ball", "kite", "baseball bat", "baseball glove", "skateboard",
-        "surfboard", "tennis racket", "bottle", "wine glass", "cup", "fork",
-        "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
-        "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
-        "couch", "potted plant", "bed", "dining table", "toilet", "tv",
-        "laptop", "mouse", "remote", "keyboard", "cell phone", "microwave",
-        "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase",
-        "scissors", "teddy bear", "hair drier", "toothbrush",
-    )
-
+    "person", "car", "motorcycle", "bicycle", "bus", "truck",
+    "backpack", "handbag", "suitcase", "knife", "firearm",
+)
+    
     embedding_dimension: int = 384
     rag_top_k: int = 5
 
@@ -71,10 +77,10 @@ class PipelineConfig:
     qwen_max_new_tokens: int = 512
 
     # --- Long-format video handling constants ---
-    annotated_video_stride: int = 5             
-    long_video_warning_sec: int = 300           
-    annotated_video_max_duration_sec: int = 900 
-    upload_chunk_size_bytes: int = 8 * 1024 * 1024  
+    annotated_video_stride: int = 5
+    long_video_warning_sec: int = 300
+    annotated_video_max_duration_sec: int = 900
+    upload_chunk_size_bytes: int = 8388608
 
 
 @dataclass(frozen=True)
@@ -86,7 +92,7 @@ class SecurityConfig:
 
 @dataclass(frozen=True)
 class ModelPaths:
-    yolo_onnx: Path = MODEL_WEIGHTS_DIR / "yolov11n_forensic_finetuned.onnx"
+    yolo_onnx: Path = MODEL_WEIGHTS_DIR / "yolo11n_querycam_640.onnx"
     blip_model_id: str = "Salesforce/blip-image-captioning-base"
     sentence_transformer_id: str = "sentence-transformers/all-MiniLM-L6-v2"
     qwen_gguf: Path = MODEL_WEIGHTS_DIR / "qwen2.5-1.5b-instruct-q4_k_m.gguf"

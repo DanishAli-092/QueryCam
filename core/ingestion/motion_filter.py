@@ -268,16 +268,19 @@ class VideoValidationError(ValueError):
 
 
 class OpenCVMotionFilter:
-    """fps_target: int, diff_threshold: float — SDS Class Diagram attributes."""
+    """fps_target: int, pixel_diff_threshold: int, motion_area_ratio: float
+    — SDS Class Diagram attributes (motion sensitivity tunables)."""
 
     def __init__(
         self,
         fps_target: int = config.PIPELINE.target_fps,
-        diff_threshold: float = config.PIPELINE.motion_diff_threshold,
+        pixel_diff_threshold: int = config.PIPELINE.motion_pixel_diff_threshold,
+        motion_area_ratio: float = config.PIPELINE.motion_area_ratio,
         frame_size: tuple[int, int] = config.PIPELINE.frame_size,
     ) -> None:
         self.fps_target = fps_target
-        self.diff_threshold = diff_threshold
+        self.pixel_diff_threshold = pixel_diff_threshold
+        self.motion_area_ratio = motion_area_ratio
         self.frame_size = frame_size
         # frame_id -> resized BGR ndarray, populated only for detected
         # keyframes so the AI pipeline (YOLO/BLIP loop) never re-decodes
@@ -317,8 +320,10 @@ class OpenCVMotionFilter:
              using cap.grab() on non-sampled frames to avoid useless CPU decode.
           2. Resize every sampled frame to self.frame_size (640x640).
           3. Structural pixel-differencing against the previous *sampled*
-             frame; frames whose mean absolute difference exceeds
-             diff_threshold are flagged is_keyframe=True.
+             frame; frames whose changed-pixel area ratio exceeds
+             motion_area_ratio are flagged is_keyframe=True (see
+             _is_motion_detected()'s docstring for why this replaced a
+             single global-mean threshold).
           4. Only keyframe pixel data is cached in memory (self._keyframe_cache)
              up to _MAX_RAM_KEYFRAMES (spilling excess to disk on long videos)
              for the downstream YOLO pass — static frames are discarded
@@ -398,7 +403,7 @@ class OpenCVMotionFilter:
         if sampled_index > 0 and reduction_pct < config.PIPELINE.min_keyframe_reduction_pct:
             logger.warning(
                 "Motion filter reduction (%.1f%%) fell short of the SDS >=60%% target "
-                "— consider raising diff_threshold for this footage.",
+                "— consider raising motion_area_ratio for this footage.",
                 reduction_pct * 100,
             )
         return frames
@@ -480,6 +485,21 @@ class OpenCVMotionFilter:
         return f"{h:02d}:{m:02d}:{s:02d}.{millis:03d}"
 
     def _is_motion_detected(self, prev_gray: np.ndarray, curr_gray: np.ndarray) -> bool:
+        """
+        Two-threshold check instead of a single global mean, because a
+        global mean cannot distinguish "a small person moving against a
+        large static background" (mean stays low/diluted even though real
+        motion is happening) from "uniform lighting flicker across the
+        whole frame" (mean rises even though no object actually moved).
+
+        pixel_diff_threshold: how different one pixel must be to count as
+        "changed" at all (filters out flicker/noise, which nudges every
+        pixel only slightly rather than changing a few pixels a lot).
+        motion_area_ratio: what fraction of the frame's pixels must cross
+        that threshold for the frame to count as real motion (lets a
+        small moving region register even though it's a tiny percentage
+        of a large, otherwise-static CCTV frame).
+        """
         diff = cv2.absdiff(prev_gray, curr_gray)
-        mean_diff = float(np.mean(diff))
-        return mean_diff > self.diff_threshold
+        changed_ratio = float(np.mean(diff > self.pixel_diff_threshold))
+        return changed_ratio > self.motion_area_ratio
