@@ -1,131 +1,98 @@
-# Query-Cam — Phase II Implementation
+# Query-Cam
 
-Offline, air-gapped Visual-RAG forensic video analysis desktop app.
-Built exactly against the Phase II SDS (Class Diagram §4.1, Sequence
-Diagrams §4.2.1/4.2.2, ERD §5.2, API Design §6, Test Design §9).
+Offline, air-gapped Visual-RAG forensic video analysis desktop app
+(BSCS FYP, UCP, group S26CS027). Upload CCTV footage, ask questions in
+plain English, get answers with clickable video timestamps, export a PDF.
 
-## Status: all 6 modules implemented and unit/integration-tested
+For a feature-by-feature check of the code against the Phase 3 document,
+see [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-| SDS Module | File(s) | Tested |
-|---|---|---|
-| 1. Layered Architecture | `app.py` → `core/controller.py` → `core/*` | ✅ import chain verified |
-| 2. Security & Audit | `core/security/auth.py` | ✅ bcrypt + 3-attempt/5-min lockout |
-| 3. Hardware Orchestration | `core/orchestration/{vram_sentinel,gpu_mutex}.py` | ✅ mutex acquire/release, CPU-fallback |
-| 4. Data Ingestion & Filtration | `core/ingestion/motion_filter.py` | ✅ 60%+ keyframe reduction on synthetic video |
-| 5. Vision-Language Processing | `core/models/{yolo_detector,blip_captioner}.py` | ✅ decode/NMS logic; lock-enforcement mocked |
-| 6. RAG + Storage + Export | `core/rag/*`, `core/storage/*`, `core/export/*` | ✅ real ChromaDB + SQLite round-trips |
-| Controller + UI | `core/controller.py`, `app.py` | ✅ end-to-end mocked pipeline (TC-03,04,06,07,08,10,11,13,19) |
+## Pipeline
 
-## Running it (Windows, target hardware: Quadro M1200 4GB / 16GB RAM)
+```
+Ingestion (Shift 1):
+  OpenCV motion filter (CPU) -> YOLOv11n ONNX, letterboxed (CPU)
+  -> HSV colour + 3x3 grid (CPU) -> BLIP-Base caption (GPU, mutex-locked)
+  -> MiniLM 384-d embedding (CPU) -> ChromaDB (cosine) + SQLite
 
-### As a real desktop application (recommended — this is what the jury sees)
+Query (Shift 2):
+  embed question (CPU) -> ChromaDB top-K with distance threshold and
+  colour/position filter -> SQLite timestamps -> Qwen2.5-1.5B GGUF (GPU, mutex-locked)
+```
+
+BLIP and Qwen never share the GPU: one `threading.Lock` in
+`core/orchestration/gpu_mutex.py`. The VRAM Sentinel polls every 500 ms
+and runs emergency GC above 92%; the ingestion loop then pauses and tells
+the user.
+
+## Running it (Windows, Quadro M1200 4GB / 16GB RAM)
 
 ```powershell
 python -m venv venv
 venv\Scripts\activate
-
-# CUDA-enabled torch for BLIP (skip if CPU-only deployment):
 pip install torch==2.3.1 --index-url https://download.pytorch.org/whl/cu121
-
-# CUDA-enabled llama.cpp for Qwen (skip if CPU-only deployment):
-set CMAKE_ARGS=-DGGML_CUDA=on
-pip install llama-cpp-python==0.2.90 --no-cache-dir
-
 pip install -r requirements.txt
-
 python desktop_app.py
 ```
 
-This opens Query-Cam in its own native window — no browser tab, no
-address bar, a real taskbar entry. Under the hood it's still the exact
-`StreamlitUI` from the SDS Class Diagram (`app.py` is untouched);
-`desktop_app.py` just boots it as a headless, loopback-only
-(`127.0.0.1`) local server and wraps it in a native OS WebView2 window
-via `pywebview` — nothing is exposed to the network, so the
-air-gapped/offline requirement (TC-15) is unaffected.
+`desktop_app.py` starts Streamlit on `127.0.0.1:8765` only (never the LAN)
+and shows it in a native WebView2 window. For UI work only:
+`streamlit run app.py`.
 
-**Windows prerequisite:** the Microsoft Edge WebView2 Runtime, which
-ships pre-installed on Windows 10 (2004+) and Windows 11. If it's
-somehow missing, `pywebview` will prompt to install it, or grab it
-from https://developer.microsoft.com/microsoft-edge/webview2/.
+## Model files (one-time, ONLINE step)
 
-### Building the final standalone .exe (for the submission deliverable)
+| File | Where |
+|---|---|
+| Fine-tuned YOLOv11n ONNX | `data/weights/yolo11n_querycam_640.onnx` |
+| Qwen2.5-1.5B-Instruct Q4_K_M GGUF | `data/weights/qwen2.5-1.5b-instruct-q4_k_m.gguf` |
+| BLIP-Base, all-MiniLM-L6-v2 | HuggingFace cache |
 
-```powershell
-pyinstaller --name QueryCam --windowed --onedir ^
-    --add-data "app.py;." ^
-    --add-data "core;core" ^
-    --add-data "dto;dto" ^
-    --add-data "config.py;." ^
-    --add-data "data\weights;data\weights" ^
-    desktop_app.py
-```
-
-Use `--onedir` (not `--onefile`) — Streamlit's own asset bundle and the
-llama.cpp CUDA DLLs are large and slow to unpack from a single-file
-archive on every launch. Ship the whole `dist\QueryCam\` folder.
-
-### Bare Streamlit dev mode (for iterating on UI code only — NOT the deliverable)
+The app runs in offline mode by default (`HF_HUB_OFFLINE=1`, set in
+`config.py`), so BLIP and MiniLM must already be in the cache. To
+download them the first time, with internet:
 
 ```powershell
-streamlit run app.py
+$env:HF_HUB_OFFLINE="0"; python desktop_app.py
 ```
 
-This opens a browser tab, exactly like the SDS's own component actually
-behaves by default — useful for fast UI iteration, but `desktop_app.py`
-is what you demo and submit.
+Ingest one short video so both models download, then close the app.
+Every later run is offline.
 
-## Before you can air-gap the machine (one-time, ONLINE step)
+## Building the .exe (PB-16, not yet tested)
 
-Three model artifacts are referenced by `config.py` but are NOT bundled
-in this zip (they're large binary weights, not source code):
+```powershell
+venv\Scripts\activate
+pyinstaller QueryCam.spec --noconfirm
+```
 
-1. **YOLOv11 Nano ONNX** — your own fine-tuned weights from the Colab
-   training run (SDS §1.4). Export to ONNX and place at
-   `data/weights/yolov11n_forensic_finetuned.onnx`.
-2. **Qwen2.5-1.5B-Instruct GGUF (Q4_K_M)** — download once, place at
-   `data/weights/qwen2.5-1.5b-instruct-q4_k_m.gguf`.
-3. **BLIP-Base** and **all-MiniLM-L6-v2** — `transformers` /
-   `sentence-transformers` auto-download and cache these from
-   HuggingFace on first `load_model()` call. Run the app once with
-   internet access so they land in the local HF cache, THEN disconnect
-   — every subsequent run is 100% offline (satisfies TC-15).
+Then, next to `dist\QueryCam\QueryCam.exe`:
 
-## What's deliberately NOT built yet
+1. Copy `data\weights\` to `dist\QueryCam\data\weights\`.
+2. Copy your HuggingFace cache (`%USERPROFILE%\.cache\huggingface`) to
+   `dist\QueryCam\data\hf_cache\`. `config.py` uses it automatically.
 
-- **Hardware telemetry dashboard widgets** (Sprint 6, SDS §8) — the
-  data already exists via `controller.get_vram_status()`; only the
-  polished sidebar gauge is missing.
-- **Standalone .exe packaging** (PyInstaller/Nuitka) — Sprint 6.
-- **Adaptive VRAM cap at runtime** (Sprint 6: "detect total VRAM at
-  startup") — currently a fixed 4.0GB in `config.HardwareConfig`;
-  swap for a `torch.cuda.get_device_properties(0).total_memory` read
-  in `VRAMSentinel.__init__`.
-- Real end-to-end test with actual YOLO/BLIP/Qwen weights loaded —
-  everything here was verified with the exact wrapper *logic* (device
-  resolution, lock enforcement, pre/post-processing, DB round-trips)
-  mocked at the model-weights boundary, since this sandboxed dev
-  environment has no GPU and no HuggingFace network access. Test this
-  for real on your Quadro M1200 before the viva.
+Database, uploads and reports are created in `dist\QueryCam\data\`.
+TC-26 / TC-27: run the exe on a machine without Python.
 
-## Architecture map (for the jury walkthrough)
+## Status
+
+See `CLAUDE.md` (Status) and `docs/ANALYSIS.md`. In short:
+PB-15 needs retraining (TC-20 failed); PB-16 exe is written but not
+built or tested; TC-15, TC-26, TC-27 are pending.
+
+## Architecture map
 
 ```
-app.py (Streamlit, S1-S5 screens)
-    └── core/controller.py  (QueryCamController — the ONLY class app.py talks to)
-            ├── core/security/auth.py            (Module 2)
-            ├── core/orchestration/               (Module 3 — the differentiator)
-            │     ├── vram_sentinel.py
-            │     └── gpu_mutex.py
-            ├── core/ingestion/motion_filter.py   (Module 4)
-            ├── core/models/                      (Module 5)
-            │     ├── base.py            (AI_Model → CPU_Model / GPU_Model)
-            │     ├── yolo_detector.py
-            │     └── blip_captioner.py
-            └── core/rag/                          (Module 6)
-                  ├── vector_store.py   (ChromaDB)
-                  ├── rag_engine.py     (SentenceEncoder + ChromaDB + SQLite + Qwen)
-                  └── ../models/qwen_llm.py
-            core/storage/sqlite_store.py           (Module 6 — the only SQL in the app)
-            core/export/pdf_exporter.py            (Module 6 — US-11)
+app.py (Streamlit UI)
+    └── core/controller.py  (QueryCamController — the only class app.py talks to)
+            ├── core/security/auth.py             bcrypt login, lockout
+            ├── core/orchestration/               GPU Mutex + VRAM Sentinel
+            ├── core/ingestion/motion_filter.py   keyframes + timestamps
+            ├── core/ingestion/attributes.py      HSV colour + 3x3 grid (PB-17)
+            ├── core/models/                      YOLO, BLIP, MiniLM, Qwen
+            ├── core/rag/                         ChromaDB + RAG engine
+            ├── core/storage/sqlite_store.py      the only SQL in the app
+            └── core/export/pdf_exporter.py       PDF report
+desktop_app.py   native window + exe entry point
+QueryCam.spec    PyInstaller build
 ```
