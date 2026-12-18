@@ -114,10 +114,10 @@ class YOLOv11Detector(CPU_Model):
         if not self.is_loaded or self._session is None:
             raise ModelNotLoadedError("Call load_model() before detect().")
 
-        input_tensor = self._preprocess(frame)
+        input_tensor, scale, pad_x, pad_y = self._preprocess(frame)
         input_name = self._session.get_inputs()[0].name
         raw_output = self._session.run(None, {input_name: input_tensor})[0]
-        return self._postprocess(raw_output, orig_shape=frame.shape[:2])
+        return self._postprocess(raw_output, frame.shape[:2], scale, pad_x, pad_y)
 
     def crop_entities(self, frame: np.ndarray, boxes: list[BoundingBox]) -> list[np.ndarray]:
         """
@@ -142,13 +142,30 @@ class YOLOv11Detector(CPU_Model):
     # Pre/post-processing internals
     # ------------------------------------------------------------------ #
 
-    def _preprocess(self, frame: np.ndarray) -> np.ndarray:
-        resized = cv2.resize(frame, self.input_size, interpolation=cv2.INTER_LINEAR)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        chw = np.transpose(rgb, (2, 0, 1))  # HWC -> CHW
-        return np.expand_dims(chw, axis=0)  # NCHW, batch=1
+    def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, float, int, int]:
+        """Letterbox, the same way Ultralytics does it during training:
+        scale the frame to fit 640x640 WITHOUT changing its shape, then pad
+        the rest with gray (114). Plain resizing would squash a 16:9 CCTV
+        frame, so people and cars look thinner than in the training data.
 
-    def _postprocess(self, raw_output: np.ndarray, orig_shape: tuple[int, int]) -> list[BoundingBox]:
+        Returns the tensor plus (scale, pad_x, pad_y) to map boxes back.
+        """
+        in_w, in_h = self.input_size
+        h, w = frame.shape[:2]
+        scale = min(in_w / w, in_h / h)
+        new_w, new_h = int(round(w * scale)), int(round(h * scale))
+        resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+
+        canvas = np.full((in_h, in_w, 3), 114, dtype=np.uint8)
+        pad_x, pad_y = (in_w - new_w) // 2, (in_h - new_h) // 2
+        canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
+
+        rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        chw = np.transpose(rgb, (2, 0, 1))  # HWC -> CHW
+        return np.expand_dims(chw, axis=0), scale, pad_x, pad_y  # NCHW, batch=1
+
+    def _postprocess(self, raw_output: np.ndarray, orig_shape: tuple[int, int],
+                     scale: float, pad_x: int, pad_y: int) -> list[BoundingBox]:
         """
         Decodes YOLOv11's native ONNX export layout: (1, 4 + num_classes, num_anchors),
         cx/cy/w/h in the model's 640x640 input space, followed by per-class scores
@@ -182,13 +199,16 @@ class YOLOv11Detector(CPU_Model):
             return []
 
         orig_h, orig_w = orig_shape
-        scale_x, scale_y = orig_w / self.input_size[0], orig_h / self.input_size[1]
 
+        # Undo the letterbox: remove the padding, then undo the scaling.
+        # Boxes are clipped to the frame so every box gives a valid crop.
         boxes_xywh = []
         for cx, cy, w, h in predictions[:, :4]:
-            x = (cx - w / 2) * scale_x
-            y = (cy - h / 2) * scale_y
-            boxes_xywh.append([x, y, w * scale_x, h * scale_y])
+            x1 = max(0.0, (cx - w / 2 - pad_x) / scale)
+            y1 = max(0.0, (cy - h / 2 - pad_y) / scale)
+            x2 = min(float(orig_w), (cx + w / 2 - pad_x) / scale)
+            y2 = min(float(orig_h), (cy + h / 2 - pad_y) / scale)
+            boxes_xywh.append([x1, y1, x2 - x1, y2 - y1])
 
         indices = cv2.dnn.NMSBoxes(
             bboxes=boxes_xywh, scores=confidences.tolist(),
@@ -199,6 +219,11 @@ class YOLOv11Detector(CPU_Model):
         results: list[BoundingBox] = []
         for i in indices:
             x, y, w, h = boxes_xywh[i]
+            if w < 2 or h < 2:
+                # Too small to crop. Dropped HERE so that detect() and
+                # crop_entities() always return lists of the same length
+                # (the controller pairs them with zip()).
+                continue
             label = (
                 self.class_names[class_ids[i]]
                 if class_ids[i] < len(self.class_names) else f"class_{class_ids[i]}"
