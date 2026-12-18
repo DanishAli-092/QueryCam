@@ -24,6 +24,20 @@ class NoInteractionsSelectedError(ValueError):
     pass
 
 
+# The built-in Helvetica font only knows Latin-1 characters. Qwen often writes
+# typographic quotes and dashes, which would crash pdf.output(). Map the common
+# ones to plain ASCII and replace anything else with '?'.
+_PLAIN_TEXT = {"‘": "'", "’": "'", "“": '"', "”": '"',
+               "–": "-", "—": "-", "…": "...", " ": " "}
+
+
+def _safe(text) -> str:
+    text = str(text)
+    for fancy, plain in _PLAIN_TEXT.items():
+        text = text.replace(fancy, plain)
+    return text.encode("latin-1", errors="replace").decode("latin-1")
+
+
 @dataclass
 class EvidenceFrame:
     image_path: str
@@ -37,18 +51,21 @@ class PDFExporter:
 
     def generate_report(self, session_id: str, chat_data: list[ChatRecord],
                          evidence_frames: dict[int, EvidenceFrame] | None = None,
-                         investigator_username: str | None = None) -> str:
+                         investigator_username: str | None = None,
+                         timestamps: dict[int, list[str]] | None = None) -> str:
         if not chat_data:
             raise NoInteractionsSelectedError("Select at least one interaction.")
         if FPDF is None:
             raise RuntimeError("fpdf2 is not installed.")
 
         evidence_frames = evidence_frames or {}
+        timestamps = timestamps or {}
         pdf = FPDF(orientation="P", unit="mm", format="A4")
         pdf.set_auto_page_break(auto=True, margin=15)
         self._render_cover_page(pdf, session_id, investigator_username, len(chat_data))
         for record in chat_data:
-            self._render_qa_page(pdf, record, evidence_frames.get(record.log_id))
+            self._render_qa_page(pdf, record, evidence_frames.get(record.log_id),
+                                 timestamps.get(record.log_id, []))
 
         filename = f"querycam_report_{session_id}_{datetime.utcnow().strftime('%Y%m%dT%H%M%S')}.pdf"
         output_path = REPORTS_DIR / filename
@@ -67,7 +84,7 @@ class PDFExporter:
         pdf.ln(4)
         pdf.cell(0, 8, f"Video Session ID: {session_id}", ln=True)
         if investigator_username:
-            pdf.cell(0, 8, f"Investigator: {investigator_username}", ln=True)
+            pdf.cell(0, 8, _safe(f"Investigator: {investigator_username}"), ln=True)
         pdf.cell(0, 8, f"Generated: {datetime.utcnow().isoformat(timespec='seconds')} UTC", ln=True)
         pdf.cell(0, 8, f"Total Interactions Included: {num_records}", ln=True)
         pdf.set_font("Helvetica", "I", 9)
@@ -81,16 +98,22 @@ class PDFExporter:
     _MAX_EVIDENCE_W_MM = 90.0
     _MAX_EVIDENCE_H_MM = 90.0
 
-    def _render_qa_page(self, pdf, record: ChatRecord, evidence: EvidenceFrame | None) -> None:
+    def _render_qa_page(self, pdf, record: ChatRecord, evidence: EvidenceFrame | None,
+                        video_timestamps: list[str]) -> None:
         pdf.add_page()
         pdf.set_font("Helvetica", "B", 12)
-        pdf.multi_cell(0, 7, f"Q: {record.query_text}")
+        pdf.multi_cell(0, 7, _safe(f"Q: {record.query_text}"))
         pdf.ln(1)
         pdf.set_font("Helvetica", "", 11)
-        pdf.multi_cell(0, 6, f"A: {record.answer_text}")
+        pdf.multi_cell(0, 6, _safe(f"A: {record.answer_text}"))
         pdf.ln(2)
+        if video_timestamps:
+            # The evidence moments in the video (TC-12), not only the answer text.
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.multi_cell(0, 6, _safe("Video timestamps: " + ", ".join(video_timestamps)))
+            pdf.ln(1)
         pdf.set_font("Helvetica", "I", 9)
-        pdf.cell(0, 5, f"Asked: {record.timestamp}", ln=True)
+        pdf.cell(0, 5, _safe(f"Asked: {record.timestamp}"), ln=True)
         if record.retrieved_context_ids:
             # A raw list of UUIDs is clutter a human reader can't act on —
             # just the count is enough to say "this answer is grounded in
@@ -127,6 +150,6 @@ class PDFExporter:
             if evidence.caption:
                 pdf.ln(2)
                 pdf.set_font("Helvetica", "I", 8)
-                pdf.cell(0, 5, evidence.caption, ln=True, align="C")
+                pdf.cell(0, 5, _safe(evidence.caption), ln=True, align="C")
         except RuntimeError:
             logger.warning("Could not embed evidence image: %s", evidence.image_path)
