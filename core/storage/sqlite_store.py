@@ -354,8 +354,18 @@ class SQLiteMetadataStore:
     def _init_schema(self) -> None:
         with open(_SCHEMA_PATH, "r", encoding="utf-8") as f:
             self._conn.executescript(f.read())
+        self._add_missing_columns()
         self._conn.commit()
         logger.info("SQLite schema verified/initialized at %s", self.db_path)
+
+    def _add_missing_columns(self) -> None:
+        """Older databases were created before PB-17. CREATE TABLE IF NOT
+        EXISTS does not add new columns to an existing table, so add them here."""
+        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(DETECTED_OBJECT)")}
+        for column in ("dominant_colour", "grid_cell"):
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE DETECTED_OBJECT ADD COLUMN {column} TEXT NULL")
+                logger.info("Added column DETECTED_OBJECT.%s", column)
 
     @contextmanager
     def _cursor(self) -> Iterator[sqlite3.Cursor]:
@@ -411,6 +421,18 @@ class SQLiteMetadataStore:
             cur.execute("UPDATE VIDEO_SESSION SET processing_status = ? WHERE session_id = ?",
                         (status, session_id))
 
+    def get_completed_sessions(self, user_id: int) -> list[dict]:
+        """Sessions of one user that finished ingestion, newest first.
+        Sessions stuck in 'Processing' or 'Failed' are left out."""
+        rows = self._conn.execute(
+            """SELECT session_id, video_path, upload_time
+               FROM VIDEO_SESSION
+               WHERE user_id = ? AND processing_status = 'Completed'
+               ORDER BY upload_time DESC""",
+            (user_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def save_frame_metadata(self, frame: Frame) -> bool:
         try:
             with self._cursor() as cur:
@@ -426,6 +448,24 @@ class SQLiteMetadataStore:
             logger.exception("save_frame_metadata failed for %s", frame.frame_id)
             return False
 
+    def save_frames(self, frames: list[Frame]) -> None:
+        """Saves the metadata of many frames in ONE transaction.
+
+        Every frame still gets its own row with its own frame_id, index and
+        timestamp; only the commit (the slow disk write) happens once instead
+        of once per frame. If any row fails, the whole batch is rolled back
+        and the error is raised, so a session never keeps half of its frames.
+        """
+        rows = [(f.frame_id, f.session_id, f.frame_index, f.timestamp_sec,
+                 int(f.is_keyframe), f.frame_image_path) for f in frames]
+        with self._cursor() as cur:
+            cur.executemany(
+                """INSERT INTO FRAME
+                   (frame_id, session_id, frame_index, timestamp_sec, is_keyframe, frame_image_path)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+
     def update_frame_image_path(self, frame_id: str, image_path: str) -> None:
         with self._cursor() as cur:
             cur.execute("UPDATE FRAME SET frame_image_path = ? WHERE frame_id = ?", (image_path, frame_id))
@@ -436,11 +476,13 @@ class SQLiteMetadataStore:
                 cur.execute(
                     """INSERT INTO DETECTED_OBJECT
                        (object_id, frame_id, yolo_label, confidence,
-                        bbox_x, bbox_y, bbox_w, bbox_h, crop_image_path, blip_caption)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        bbox_x, bbox_y, bbox_w, bbox_h, crop_image_path, blip_caption,
+                        dominant_colour, grid_cell)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (obj.object_id, obj.frame_id, obj.yolo_label, obj.confidence,
                      obj.bbox.x, obj.bbox.y, obj.bbox.w, obj.bbox.h,
-                     obj.crop_image_path, obj.blip_caption),
+                     obj.crop_image_path, obj.blip_caption,
+                     obj.dominant_colour, obj.grid_cell),
                 )
             return True
         except sqlite3.Error:
@@ -453,6 +495,7 @@ class SQLiteMetadataStore:
         placeholders = ",".join("?" for _ in object_ids)
         rows = self._conn.execute(
             f"""SELECT do.object_id, do.yolo_label, do.blip_caption, do.crop_image_path,
+                       do.dominant_colour, do.grid_cell,
                        f.session_id, f.frame_index, f.timestamp_sec, f.frame_image_path
                 FROM DETECTED_OBJECT do
                 JOIN FRAME f ON f.frame_id = do.frame_id
@@ -469,6 +512,7 @@ class SQLiteMetadataStore:
         in app.py, which pairs exactly one caption with exactly one image."""
         rows = self._conn.execute(
             """SELECT do.object_id, do.yolo_label, do.confidence, do.crop_image_path,
+                      do.dominant_colour, do.grid_cell,
                       f.frame_id, f.frame_index, f.timestamp_sec, f.frame_image_path
                FROM DETECTED_OBJECT do
                JOIN FRAME f ON f.frame_id = do.frame_id
