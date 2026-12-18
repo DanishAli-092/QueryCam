@@ -70,10 +70,12 @@ class BLIPCaptioner(GPU_Model):
         model_path: str = config.MODELS.blip_model_id,
         max_allocation_gb: float = 1.5,
         max_new_tokens: int = 40,
+        batch_size: int = config.PIPELINE.blip_batch_size,
     ) -> None:
         super().__init__(model_path, max_allocation_gb)
         self.processor = None
         self.max_new_tokens = max_new_tokens
+        self.batch_size = max(1, batch_size)
 
     # ------------------------------------------------------------------ #
     # AI_Model contract
@@ -118,29 +120,51 @@ class BLIPCaptioner(GPU_Model):
         """
         crop: BGR ndarray produced by YOLOv11Detector.crop_entities().
 
-        SDS Sequence Diagram §4.2.1 step 15: 'caption()' is called once
-        per detected object crop, inside the Mutex-locked Shift-1 window.
+        SDS Sequence Diagram §4.2.1 step 15: 'caption()' for one object
+        crop. It is a batch of one, so there is only one captioning path.
+        """
+        return self.generate_captions([crop], orchestrator)[0]
+
+    def generate_captions(
+        self,
+        crops: list[np.ndarray],
+        orchestrator: GPUMutexOrchestrator | None = None,
+    ) -> list[str]:
+        """
+        Captions many crops with as few GPU calls as possible: crops are sent
+        to BLIP in groups of `batch_size` (one model.generate() per group)
+        instead of one call per crop. The GPU works on the whole group at
+        once, which is much faster than many small calls. The group size is
+        capped so the 4GB VRAM is not overloaded.
+
+        Returns one caption per crop, in the same order.
         """
         if not self.is_loaded or self._model is None:
-            raise ModelNotLoadedError("Call load_model() before generate_caption().")
+            raise ModelNotLoadedError("Call load_model() before generate_captions().")
         self._assert_lock_held(orchestrator)
 
         if Image is None:
             raise RuntimeError("Pillow is not installed. `pip install pillow`.")
 
-        pil_image = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-        inputs = self.processor(pil_image, return_tensors="pt")
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        if self.device == "cuda":
-            inputs = {
-                k: (v.half() if torch.is_floating_point(v) else v)
-                for k, v in inputs.items()
-            }
+        captions: list[str] = []
+        for start in range(0, len(crops), self.batch_size):
+            group = crops[start:start + self.batch_size]
+            # The processor resizes every crop to 384x384, so different crop
+            # sizes can be stacked into one batch tensor.
+            pil_images = [Image.fromarray(cv2.cvtColor(c, cv2.COLOR_BGR2RGB)) for c in group]
+            inputs = self.processor(images=pil_images, return_tensors="pt")
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            if self.device == "cuda":
+                inputs = {
+                    k: (v.half() if torch.is_floating_point(v) else v)
+                    for k, v in inputs.items()
+                }
 
-        with torch.no_grad():
-            output_ids = self._model.generate(**inputs, max_new_tokens=self.max_new_tokens)
-        caption = self.processor.decode(output_ids[0], skip_special_tokens=True)
-        return caption.strip()
+            with torch.no_grad():
+                output_ids = self._model.generate(**inputs, max_new_tokens=self.max_new_tokens)
+            texts = self.processor.batch_decode(output_ids, skip_special_tokens=True)
+            captions.extend(t.strip() for t in texts)
+        return captions
 
     # ------------------------------------------------------------------ #
     # Internals
