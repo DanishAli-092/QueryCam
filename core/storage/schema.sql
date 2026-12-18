@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS DETECTED_OBJECT (
     bbox_h            INTEGER NOT NULL,
     crop_image_path   TEXT NULL,
     blip_caption      TEXT NOT NULL,
+    dominant_colour   TEXT NULL,   -- PB-17: HSV colour name, e.g. 'red'
+    grid_cell         TEXT NULL,   -- PB-17: 3x3 grid position, e.g. 'top-left'
     FOREIGN KEY (frame_id) REFERENCES FRAME(frame_id)
 );
 CREATE INDEX IF NOT EXISTS idx_object_frame ON DETECTED_OBJECT (frame_id, object_id);
