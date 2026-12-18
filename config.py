@@ -8,14 +8,34 @@ constant referenced across Query-Cam's six modules (SDS §3.1).
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
 # Filesystem layout (all local — zero network I/O anywhere in this app)
 # --------------------------------------------------------------------------- #
-BASE_DIR = Path(__file__).resolve().parent
+# In the PyInstaller exe (PB-16), __file__ points inside the read-only bundle,
+# so user data (database, uploads, weights) lives next to QueryCam.exe instead.
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
+
+# --------------------------------------------------------------------------- #
+# Offline mode (TC-15). This module is imported before any model library, so
+# these are set in time. BLIP and MiniLM then load only from the local
+# HuggingFace cache and never try the internet. For the one-time online
+# setup (first download), run with:  $env:HF_HUB_OFFLINE="0"
+# If data/hf_cache exists (copied there for the exe), it is used as the cache.
+# --------------------------------------------------------------------------- #
+if (DATA_DIR / "hf_cache").is_dir():
+    os.environ.setdefault("HF_HOME", str(DATA_DIR / "hf_cache"))
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", os.environ["HF_HUB_OFFLINE"])
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # ChromaDB usage telemetry off
+
 UPLOAD_DIR = DATA_DIR / "uploads"
 CROP_DIR = DATA_DIR / "crops"
 DB_DIR = DATA_DIR / "db"
@@ -46,10 +66,21 @@ class PipelineConfig:
     frame_size: tuple[int, int] = (640, 640)
     motion_diff_threshold: float = 5.0
     motion_pixel_diff_threshold: int = 25
-    motion_area_ratio: float = 0.04   #0.03 discard 75% frames 
+    motion_area_ratio: float = 0.04   #0.03 discard 75% frames
+    # At most one keyframe per this many seconds, even if every sampled frame
+    # has motion (busy scene). Without it a crowded video keeps 5 keyframes per
+    # second, and every object in each one gets a slow BLIP caption.
+    min_keyframe_gap_sec: float = 1.0
     min_keyframe_reduction_pct: float = 0.60
 
     yolo_confidence_threshold: float = 0.45
+    # Caption reuse: if a box has the same label as a box in the previous
+    # keyframe and they overlap at least this much (IoU, 0..1), it is treated
+    # as the same object that did not move, and its BLIP caption is reused.
+    caption_reuse_iou: float = 0.5
+    # BLIP captions this many crops in one GPU call. Lower it (e.g. 4) if the
+    # VRAM Sentinel warns during ingestion.
+    blip_batch_size: int = 8
     # yolo_classes: tuple[str, ...] = (
     #     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
     #     "truck", "boat", "traffic light", "fire hydrant", "stop sign",
@@ -72,6 +103,10 @@ class PipelineConfig:
     
     embedding_dimension: int = 384
     rag_top_k: int = 5
+    # ChromaDB cosine distance = 1 - similarity (0 = same meaning). Hits
+    # farther than this are treated as "not in the video" (TC-08).
+    # Tune on real footage if good matches get dropped.
+    rag_max_distance: float = 0.75
 
     qwen_context_window: int = 4096
     qwen_max_new_tokens: int = 512
