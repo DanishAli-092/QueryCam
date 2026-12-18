@@ -2,3 +2,7 @@
 # Raises default 200MB limit to 2GB (2048MB) for 1-2 hour 720p CCTV footage
 maxUploadSize = 2048
 maxMessageSize = 500
+
+[browser]
+# No usage statistics sent to Streamlit (offline requirement, TC-15)
+gatherUsageStats = false
