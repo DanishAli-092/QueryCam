@@ -56,6 +56,10 @@ class VRAMSentinel:
         self.safety_cap = safety_cap
         self.poll_interval_sec = poll_interval_sec
         self._on_alert = on_alert
+        # How many times the 92% cap was crossed. The ingestion loop watches
+        # this number to pause and tell the user (TC-05).
+        self.alert_count = 0
+        self.last_alert_pct = 0.0
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -115,6 +119,8 @@ class VRAMSentinel:
     def alert_orchestrator(self, snapshot: VRAMSnapshot) -> None:
         logger.warning("VRAM ALERT: %.0f%% used — cap is %.0f%%. Triggering emergency_gc().",
                         snapshot.used_fraction * 100, self.safety_cap * 100)
+        self.alert_count += 1
+        self.last_alert_pct = snapshot.used_fraction * 100
         self.trigger_emergency_gc()
         if self._on_alert is not None:
             self._on_alert(snapshot)
