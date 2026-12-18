@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,7 @@ import cv2
 
 import config
 from core.export.pdf_exporter import EvidenceFrame, PDFExporter
+from core.ingestion.attributes import dominant_colour, grid_cell
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
 from core.models.blip_captioner import BLIPCaptioner
 from core.models.qwen_llm import QwenLLMEngine
@@ -109,10 +111,16 @@ class QueryCamController:
             OpenCVMotionFilter.validate_video(video_path)
         except VideoValidationError as e:
             self.store.log_system_event(user_id, "INGESTION_REJECTED", str(e))
-            return IngestionResult(False, "Only MP4/AVI formats accepted.")
+            return IngestionResult(False, f"Video rejected: {e}")
 
         _report("Loading YOLOv11 + Sentence-Encoder (CPU)...")
-        self._ensure_cpu_models_loaded()
+        try:
+            self._ensure_cpu_models_loaded()
+        except Exception as e:
+            # e.g. missing ONNX file or sentence-transformer not in the cache
+            logger.exception("Could not load CPU models")
+            self.store.log_system_event(user_id, "INGESTION_FAILED", f"model load: {e}")
+            return IngestionResult(False, f"Could not load models: {type(e).__name__}: {e}")
 
         cap = cv2.VideoCapture(video_path)
         native_fps = cap.get(cv2.CAP_PROP_FPS) or config.PIPELINE.target_fps
@@ -130,20 +138,26 @@ class QueryCamController:
         # story (SDS §3.2 proof-of-constraint).
         self.orchestrator.vram_sentinel.start_recording()
 
+        # Set to True only when the session is marked Completed. If anything
+        # stops the run early (an error, or Streamlit stopping the script
+        # because the user clicked something), the finally block marks the
+        # session Failed so it never stays stuck in 'Processing'.
+        completed = False
         try:
             with gpu_locked(Phase.INGESTION, self.orchestrator):
-                _report("Extracting frames (OpenCV motion filter, 5FPS + 640x640)...")
+                _report("Extracting frames (OpenCV motion filter, 5FPS, max 640px)...")
                 frames = self.motion_filter.extract_frames(video_path, session.session_id)
                 self.motion_filter.compute_timestamps(video_path)
 
-                for frame in frames:
-                    self.store.save_frame_metadata(frame)
+                # All sampled frames in one transaction (one disk commit)
+                # instead of one commit per frame.
+                self.store.save_frames(frames)
 
-                keyframe_count = 0
+                keyframe_count, object_count = 0, 0
                 if any(f.is_keyframe for f in frames):
-                    keyframe_count = self._ingest_keyframes(frames, session.session_id, _report)
+                    keyframe_count, object_count = self._ingest_keyframes(frames, session.session_id, _report)
 
-            if keyframe_count > 0 and render_full_video:
+            if object_count > 0 and render_full_video:
                 _report("Rendering processed video (strided YOLO pass)...")
                 try:
                     self.render_annotated_video(
@@ -153,11 +167,12 @@ class QueryCamController:
                     )
                 except Exception:
                     logger.exception("render_annotated_video failed for session=%s", session.session_id)
-            elif keyframe_count > 0 and not render_full_video:
+            elif object_count > 0 and not render_full_video:
                 _report("Skipping full-video render (long-format fast mode enabled)...")
 
             _report("Finalizing index...")
             self.store.update_session_status(session.session_id, "Completed")
+            completed = True
 
             # Frame-reduction proof (SDS target: min_keyframe_reduction_pct
             # >= 0.60) — native decoded frames -> 5FPS-sampled frames ->
@@ -177,39 +192,77 @@ class QueryCamController:
                 return IngestionResult(True, "No motion-active frames detected – nothing to index.",
                                        session_id=session.session_id, total_frames=len(frames), keyframe_count=0)
 
+            if object_count == 0:
+                self.store.log_system_event(user_id, "INGESTION",
+                                            f"session={session.session_id}: motion found but no objects detected")
+                return IngestionResult(True, "Motion found, but no objects were detected – nothing to index.",
+                                       session_id=session.session_id, total_frames=len(frames),
+                                       keyframe_count=keyframe_count)
+
             self.store.log_system_event(
                 user_id, "INGESTION",
-                f"session={session.session_id}: {len(frames)} frames, {keyframe_count} keyframes indexed")
+                f"session={session.session_id}: {len(frames)} frames, {keyframe_count} keyframes, "
+                f"{object_count} objects indexed")
             return IngestionResult(True, "Ingestion complete.", session_id=session.session_id,
                                    total_frames=len(frames), keyframe_count=keyframe_count)
 
-        except RuntimeError as e:
-            self.store.update_session_status(session.session_id, "Failed")
-            self.store.log_system_event(user_id, "INGESTION_FAILED", str(e))
+        except Exception as e:
+            # Show the real reason (GPU lock refused, model file missing, ...)
+            # instead of one fixed message for every error.
+            self.store.log_system_event(user_id, "INGESTION_FAILED", f"{type(e).__name__}: {e}")
             logger.exception("Ingestion failed for session=%s", session.session_id)
-            return IngestionResult(False, "GPU memory threshold – releasing locks.", session_id=session.session_id)
+            return IngestionResult(False, f"Ingestion failed: {type(e).__name__}: {e}",
+                                   session_id=session.session_id)
 
         finally:
+            if not completed:
+                self.store.update_session_status(session.session_id, "Failed")
             # Stop + snapshot the timeline regardless of success/failure,
             # so even a failed run leaves a VRAM history behind to debug.
             self.orchestrator.vram_sentinel.stop_recording()
             self._session_vram_history[session.session_id] = self.orchestrator.vram_sentinel.get_history()
 
     def _ingest_keyframes(self, frames: list, session_id: str,
-                          report: Callable[[str], None] = lambda stage: None) -> int:
+                          report: Callable[[str], None] = lambda stage: None) -> tuple[int, int]:
+        """Returns (keyframes processed, objects indexed in ChromaDB)."""
         crop_dir = config.CROP_DIR / session_id
         crop_dir.mkdir(parents=True, exist_ok=True)
         keyframe_count = 0
+        object_count = 0
+        new_captions = 0
+        reused_captions = 0
         total_keyframes = sum(1 for f in frames if f.is_keyframe)
+        # (box, caption) pairs of the previous keyframe that had detections,
+        # used to reuse captions of objects that did not move.
+        previous_objects: list[tuple] = []
+
+        sentinel = self.orchestrator.vram_sentinel
+        seen_alerts = sentinel.alert_count
 
         try:
             report("Loading BLIP-Base (GPU, float16)...")
             self.blip.load_model()
             for frame, frame_array in self.motion_filter.iter_keyframes(frames):
                 keyframe_count += 1
+
+                # VRAM Sentinel crossed the 92% cap since the last keyframe:
+                # it already ran emergency GC; pause briefly so memory can
+                # settle, and tell the user (TC-05).
+                if sentinel.alert_count != seen_alerts:
+                    seen_alerts = sentinel.alert_count
+                    report(f"⚠️ VRAM at {sentinel.last_alert_pct:.0f}% (cap 92%) — emergency GC done, "
+                           "pausing for 2 seconds...")
+                    time.sleep(2)
+
                 report(f"YOLOv11 + BLIP: keyframe {keyframe_count}/{total_keyframes}...")
+                # Timing of each step, written to the log only (for finding
+                # the slow step). perf_counter() is a precise stopwatch.
+                t_start = time.perf_counter()
                 boxes = self.yolo.detect(frame_array)
+                yolo_sec = time.perf_counter() - t_start
                 if not boxes:
+                    logger.info("Timing keyframe %d/%d: yolo %.2fs, no objects",
+                                keyframe_count, total_keyframes, yolo_sec)
                     continue
                 crops = self.yolo.crop_entities(frame_array, boxes)
 
@@ -223,27 +276,108 @@ class QueryCamController:
                 cv2.imwrite(str(annotated_path), annotated)
                 self.store.update_frame_image_path(frame.frame_id, str(annotated_path))
 
-                for box, crop_arr in zip(boxes, crops):
-                    caption = self.blip.generate_caption(crop_arr, self.orchestrator)
+                frame_h, frame_w = frame_array.shape[:2]
+                # Step 1: same object as in the previous keyframe? Then reuse
+                # its caption instead of running BLIP again (the slow GPU step).
+                unmatched_previous = list(previous_objects)
+                captions: list[str | None] = []
+                for box in boxes:
+                    match = self._find_same_object(box, unmatched_previous)
+                    if match is not None:
+                        unmatched_previous.remove(match)
+                        captions.append(match[1])
+                    else:
+                        captions.append(None)  # needs a new caption
+
+                # Step 2: caption all NEW objects of this frame together, in
+                # one batched BLIP call instead of one call per object.
+                t_blip = time.perf_counter()
+                new_indices = [i for i, c in enumerate(captions) if c is None]
+                if new_indices:
+                    new_texts = self.blip.generate_captions([crops[i] for i in new_indices], self.orchestrator)
+                    for i, text in zip(new_indices, new_texts):
+                        captions[i] = text
+                blip_sec = time.perf_counter() - t_blip
+                new_captions += len(new_indices)
+                reused_captions += len(boxes) - len(new_indices)
+
+                # Step 3: save every object (reused or new) with its own timestamp.
+                t_save = time.perf_counter()
+                current_objects: list[tuple] = []
+                for box, crop_arr, caption in zip(boxes, crops, captions):
+                    current_objects.append((box, caption))
+
                     object_id = str(uuid.uuid4())
                     crop_path = crop_dir / f"{object_id}.jpg"
                     cv2.imwrite(str(crop_path), crop_arr)
 
+                    # PB-17: colour (HSV) and 3x3 grid position of this object.
+                    colour = dominant_colour(crop_arr)
+                    grid_row, grid_col = grid_cell(box, frame_w, frame_h)
+                    cell = f"{grid_row}-{grid_col}"
+
                     detected_obj = DetectedObject(frame_id=frame.frame_id, yolo_label=box.label,
                                                   confidence=box.confidence, bbox=box, blip_caption=caption,
-                                                  object_id=object_id, crop_image_path=str(crop_path))
+                                                  object_id=object_id, crop_image_path=str(crop_path),
+                                                  dominant_colour=colour, grid_cell=cell)
                     self.store.save_detected_object(detected_obj)
 
-                    embedding = self.encoder.encode_text(caption)
+                    # The colour and position words are added to the indexed text,
+                    # so semantic search can use them too; the metadata fields
+                    # allow an exact filter ("red" AND "left").
+                    document = f"{caption}. colour: {colour}. position: {cell}"
+                    embedding = self.encoder.encode_text(document)
                     self.vector_store.insert_vector(
-                        vector_id=object_id, embedding=embedding, document=caption,
-                        metadata={"session_id": session_id, "frame_id": frame.frame_id, "yolo_label": box.label})
+                        vector_id=object_id, embedding=embedding, document=document,
+                        metadata={"session_id": session_id, "frame_id": frame.frame_id, "yolo_label": box.label,
+                                  "colour": colour, "grid_row": grid_row, "grid_col": grid_col,
+                                  "grid_cell": cell})
                     self.store.link_vector(object_id, object_id)
+                    object_count += 1
+
+                previous_objects = current_objects
+                save_sec = time.perf_counter() - t_save
+                total_sec = time.perf_counter() - t_start
+                # "other" = drawing boxes, annotated JPEG and reuse matching.
+                logger.info("Timing keyframe %d/%d: yolo %.2fs, blip %.2fs (%d new, %d reused), "
+                            "save+index %.2fs, other %.2fs, total %.2fs",
+                            keyframe_count, total_keyframes, yolo_sec, blip_sec, len(new_indices),
+                            len(boxes) - len(new_indices), save_sec,
+                            total_sec - yolo_sec - blip_sec - save_sec, total_sec)
         finally:
             report("Unloading BLIP, releasing VRAM...")
             self.blip.unload_memory()
 
-        return keyframe_count
+        # Every object is still saved with its own timestamp (so "how long was
+        # the car there?" still works); only the BLIP call is skipped.
+        report(f"BLIP captions: {new_captions} new, {reused_captions} reused (same object, did not move)")
+        return keyframe_count, object_count
+
+    @staticmethod
+    def _find_same_object(box, previous_objects: list[tuple]):
+        """Returns the (box, caption) pair from the previous keyframe with the
+        same label and the highest overlap (IoU) with `box`, if that overlap
+        is at least config.PIPELINE.caption_reuse_iou. Otherwise None."""
+        best, best_iou = None, config.PIPELINE.caption_reuse_iou
+        for previous in previous_objects:
+            prev_box = previous[0]
+            if prev_box.label != box.label:
+                continue
+            iou = QueryCamController._box_iou(box, prev_box)
+            if iou >= best_iou:
+                best, best_iou = previous, iou
+        return best
+
+    @staticmethod
+    def _box_iou(a, b) -> float:
+        """Intersection over Union: overlap area / combined area (0 = apart, 1 = same box)."""
+        ax1, ay1, ax2, ay2 = a.as_xyxy()
+        bx1, by1, bx2, by2 = b.as_xyxy()
+        inter_w = max(0, min(ax2, bx2) - max(ax1, bx1))
+        inter_h = max(0, min(ay2, by2) - max(ay1, by1))
+        inter = inter_w * inter_h
+        union = a.w * a.h + b.w * b.h - inter
+        return inter / union if union > 0 else 0.0
 
     def render_annotated_video(
         self,
@@ -332,12 +466,14 @@ class QueryCamController:
 
     def handle_forensic_query(self, session_id: str, user_id: int, query_text: str,
                               progress_callback: Callable[[str], None] | None = None) -> QueryResult:
-        self._ensure_cpu_models_loaded()
         try:
+            self._ensure_cpu_models_loaded()
             result = self.rag_engine.answer_query(session_id, query_text, progress_callback=progress_callback)
-        except RuntimeError as e:
-            self.store.log_system_event(user_id, "QUERY_FAILED", str(e))
-            return QueryResult(False, "GPU memory threshold – releasing locks.")
+        except Exception as e:
+            # Real reason (GPU busy, Qwen GGUF missing, ...) instead of one fixed message.
+            logger.exception("Query failed for session=%s", session_id)
+            self.store.log_system_event(user_id, "QUERY_FAILED", f"{type(e).__name__}: {e}")
+            return QueryResult(False, f"Query failed: {type(e).__name__}: {e}")
 
         if not result.context_object_ids:
             answer = "No relevant timestamps found. Try different keywords."
@@ -354,31 +490,51 @@ class QueryCamController:
     def update_ui_display(self, result: str) -> None:
         logger.debug("update_ui_display: %s", result)
 
+    def get_user_sessions(self, user_id: int) -> list[dict]:
+        """Completed video sessions of this user, newest first (session picker)."""
+        return self.store.get_completed_sessions(user_id)
+
     def get_chat_history(self, session_id: str) -> list[ChatRecord]:
         return self.store.get_chat_history(session_id)
 
     def clear_chat_history(self, session_id: str, user_id: int) -> bool:
+        # Only chat logs are deleted (US-10). The video's ChromaDB index is
+        # kept, so the same session can still be queried after clearing.
         ok = self.store.delete_chat_log(session_id)
         if ok:
-            self.vector_store.delete_by_session(session_id)
             self.store.log_system_event(user_id, "CLEAR_HISTORY", f"session={session_id}")
         return ok
 
+    def get_record_timestamps(self, record: ChatRecord) -> list[str]:
+        """Video timestamps (HH:MM:SS.mmm) behind one saved answer, sorted and
+        de-duplicated. Rebuilt from SQLite, so old answers get them too."""
+        if not record.retrieved_context_ids:
+            return []
+        rows = self.store.fetch_timestamps(record.retrieved_context_ids)
+        seen: list[str] = []
+        for row in rows:  # already sorted by timestamp_sec in SQL
+            ts = RAGEngine._format_timestamp(row["timestamp_sec"])
+            if ts not in seen:
+                seen.append(ts)
+        return seen
+
     def export_pdf(self, session_id: str, user_id: int, log_ids: list[int],
-                   include_evidence_frames: bool = True) -> str:
+                   include_evidence_frames: bool = True, username: str | None = None) -> str:
         all_records = self.store.get_chat_history(session_id)
         selected = [r for r in all_records if r.log_id in log_ids]
         evidence_frames = None
         if include_evidence_frames and selected:
             evidence_frames = self._build_evidence_frames(selected)
-        path = self.pdf_exporter.generate_report(session_id, selected, evidence_frames)
+        timestamps = {r.log_id: self.get_record_timestamps(r) for r in selected}
+        path = self.pdf_exporter.generate_report(session_id, selected, evidence_frames,
+                                                 investigator_username=username, timestamps=timestamps)
         self.store.log_system_event(user_id, "PDF_EXPORT", f"session={session_id}, path={path}")
         return path
 
     def _build_evidence_frames(self, records: list[ChatRecord]) -> dict[int, EvidenceFrame]:
         """
-        Uses the FULL annotated frame (bounding box + label drawn, square
-        640x640 from the motion filter) rather than the tiny per-object
+        Uses the FULL annotated frame (bounding box + label drawn, at most
+        640px wide, original aspect ratio) rather than the tiny per-object
         crop — the crop alone is often a handful of pixels for a distant
         person, which looks heavily pixelated and gets stretched into an
         odd aspect ratio when forced into a fixed-width PDF image box. The
