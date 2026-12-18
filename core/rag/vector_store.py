@@ -119,6 +119,7 @@ class ChromaDBVectorStore:
         query_embedding: np.ndarray,
         top_k: int = config.PIPELINE.rag_top_k,
         session_id: str | None = None,
+        filters: dict | None = None,
     ) -> list[dict]:
         """
         Returns the Top-K most relevant context chunks (SDS Sequence
@@ -129,7 +130,17 @@ class ChromaDBVectorStore:
         (a user querying "the backpack video" shouldn't retrieve hits
         from an unrelated earlier upload).
         """
-        where_filter = {"session_id": session_id} if session_id else None
+        # filters (PB-17), e.g. {"colour": "red", "grid_col": "left"}: exact
+        # metadata matches. ChromaDB needs "$and" when there is more than one.
+        conditions = [{"session_id": session_id}] if session_id else []
+        conditions += [{key: value} for key, value in (filters or {}).items()]
+        if not conditions:
+            where_filter = None
+        elif len(conditions) == 1:
+            where_filter = conditions[0]
+        else:
+            where_filter = {"$and": conditions}
+
         results = self._collection.query(
             query_embeddings=[query_embedding.tolist()],
             n_results=top_k,
