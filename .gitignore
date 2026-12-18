@@ -97,3 +97,6 @@ data/weights/*.safetensors
 # --- HuggingFace cache, if it ever ends up inside the repo folder ---
 .cache/
 .processed_videos/
+# --- Runtime log and copied HuggingFace cache (exe build) ---
+data/desktop_backend.log
+data/hf_cache/
