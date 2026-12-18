@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -82,7 +83,47 @@ def _resolve_session_video(ctrl: QueryCamController, session_id: str) -> str | N
     processed = ctrl.get_processed_video_path(session_id)
     if processed:
         return processed
-    return st.session_state.get("_active_preview_path")
+    # Preview of THIS session's own video (set by ingestion or the session
+    # picker), not whatever file is currently sitting in the uploader.
+    return st.session_state.get("_session_preview_path")
+
+
+def _switch_session(session_id: str, video_path: str) -> None:
+    """Makes another ingested video the active one and resets the chat and
+    player state, so one video's chat never shows on another video."""
+    st.session_state.active_session_id = session_id
+    st.session_state["chat_display"] = []
+    st.session_state["_query_video_seek_sec"] = 0
+    st.session_state["_query_video_seek_label"] = None
+    preview = None
+    if Path(video_path).exists():
+        with st.spinner("Preparing video preview..."):
+            preview = _ensure_browser_playable(video_path)
+    st.session_state["_session_preview_path"] = preview
+
+
+def render_session_picker(ctrl: QueryCamController) -> None:
+    """Sidebar dropdown to reopen any video this user already ingested,
+    so a restart does not force a new ingestion."""
+    sessions = ctrl.get_user_sessions(st.session_state.user_id)
+    if not sessions:
+        st.caption("No ingested videos yet.")
+        return
+
+    session_ids = [s["session_id"] for s in sessions]
+    video_paths = {s["session_id"]: s["video_path"] for s in sessions}
+    labels = {s["session_id"]: f"{Path(s['video_path']).name} · {s['upload_time']}" for s in sessions}
+
+    current = st.session_state.get("active_session_id")
+    chosen = st.selectbox(
+        "Active video session",
+        session_ids,
+        index=session_ids.index(current) if current in session_ids else None,
+        format_func=lambda sid: labels[sid],
+        placeholder="Select an ingested video...",
+    )
+    if chosen and chosen != current:
+        _switch_session(chosen, video_paths[chosen])
 
 
 def render_system_status_sidebar(ctrl: QueryCamController) -> None:
@@ -242,7 +283,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
     st.subheader("📤 Video Ingestion")
     st.caption("Upload local CCTV footage (MP4/AVI). Processing never leaves this machine.")
 
-    uploaded = st.file_uploader("Select video file", type=["mp4", "avi", "mov", "mkv"])
+    uploaded = st.file_uploader("Select video file", type=["mp4", "avi"])
     if uploaded is not None:
         dest_path = config.UPLOAD_DIR / uploaded.name
         if not dest_path.exists() or st.session_state.get("_last_upload_name") != uploaded.name:
@@ -309,6 +350,8 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                 st.success(f"{result.message} ({result.keyframe_count} keyframes indexed "
                            f"of {result.total_frames} sampled frames)")
                 st.session_state.active_session_id = result.session_id
+                st.session_state["chat_display"] = []
+                st.session_state["_session_preview_path"] = st.session_state.get("_active_preview_path")
                 st.session_state["_query_video_seek_sec"] = 0
                 st.session_state["_query_video_seek_label"] = None
             else:
@@ -347,6 +390,8 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                     with obj_cols[i % len(obj_cols)]:
                         st.image(obj["crop_image_path"], width=120)
                         st.caption(f"{obj['yolo_label']} ({obj['confidence']:.2f})")
+                        if obj.get("dominant_colour"):
+                            st.caption(f"{obj['dominant_colour']} · {obj['grid_cell']}")
                 st.divider()
 
 
@@ -360,12 +405,36 @@ def render_query_tab(ctrl: QueryCamController) -> None:
     session_id = st.session_state.active_session_id
     st.caption(f"Active session: `{session_id}`")
 
+    # Load this session's saved chat from SQLite once (US-10 / TC-25), so an
+    # old video reopened from the sidebar shows its past questions too.
+    if st.session_state.get("_chat_loaded_for") != session_id:
+        st.session_state["chat_display"] = _load_chat_from_db(ctrl, session_id)
+        st.session_state["_chat_loaded_for"] = session_id
+
+    _query_panel(ctrl, session_id)
+
+
+def _load_chat_from_db(ctrl: QueryCamController, session_id: str) -> list[dict]:
+    messages = []
+    for record in ctrl.get_chat_history(session_id):
+        messages.append({"role": "user", "content": record.query_text})
+        messages.append({"role": "assistant", "content": record.answer_text,
+                         "timestamps": ctrl.get_record_timestamps(record)})
+    return messages
+
+
+@st.fragment
+def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
+    """PB-19. A fragment: a timestamp click or a new question re-runs ONLY
+    this panel, not the whole page (sidebar, other tabs). The chat sits in a
+    fixed-height scrolling box, so the video player next to it never moves."""
     # Side-by-side layout: Left = Chat & Clickable Timestamps | Right = Evidence Video Player
     col_chat, col_video = st.columns([1.35, 1], gap="large")
 
     with col_chat:
+        chat_box = st.container(height=520)
         for msg_idx, msg in enumerate(st.session_state.get("chat_display", [])):
-            with st.chat_message(msg["role"]):
+            with chat_box.chat_message(msg["role"]):
                 st.write(msg["content"])
                 timestamps = msg.get("timestamps") or []
                 if timestamps:
@@ -394,8 +463,15 @@ def render_query_tab(ctrl: QueryCamController) -> None:
         else:
             st.caption("No playable video found for this session.")
 
-    query_text = st.chat_input("Ask a question about this footage ...")
-    if query_text:
+    # A form (not st.chat_input) because forms are fully supported inside
+    # fragments. Pressing Enter submits it.
+    with col_chat.form("query_form", clear_on_submit=True):
+        query_text = st.text_input("Ask a question about this footage ...", label_visibility="collapsed",
+                                   placeholder="Ask a question about this footage ...")
+        submitted = st.form_submit_button("Ask", use_container_width=True)
+
+    if submitted and query_text.strip():
+        query_text = query_text.strip()
         st.session_state.setdefault("chat_display", []).append({"role": "user", "content": query_text})
 
         # Same live-progress pattern as ingestion's st.status() — this is
@@ -427,6 +503,9 @@ def render_query_tab(ctrl: QueryCamController) -> None:
                 st.session_state["_query_video_seek_label"] = result.timestamps[0]
         else:
             st.session_state.chat_display.append({"role": "assistant", "content": f"⚠️ {result.message}"})
+        # Full rerun (not only this fragment): the new chat log must also
+        # appear in the Chat History and Export PDF tabs, which are built
+        # only when the whole page runs.
         st.rerun()
 
 
@@ -458,6 +537,7 @@ def render_history_tab(ctrl: QueryCamController) -> None:
                 ok = ctrl.clear_chat_history(session_id, st.session_state.user_id)
                 st.session_state["_confirm_clear"] = False
                 if ok:
+                    st.session_state["_chat_loaded_for"] = None  # query tab reloads the (now empty) chat
                     st.success("All chat logs for this session were deleted.")
                     st.rerun()
                 else:
@@ -488,7 +568,8 @@ def render_export_tab(ctrl: QueryCamController) -> None:
         else:
             log_ids = [options[label] for label in selected_labels]
             try:
-                pdf_path = ctrl.export_pdf(session_id, st.session_state.user_id, log_ids, include_frames)
+                pdf_path = ctrl.export_pdf(session_id, st.session_state.user_id, log_ids, include_frames,
+                                           username=st.session_state.username)
                 st.session_state["last_pdf_path"] = pdf_path
                 st.success(f"PDF report generated: {pdf_path}")
             except Exception as e:  # noqa: BLE001 — surfaced to the user, then re-logged
@@ -541,6 +622,7 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown(f"**Signed in as:** {st.session_state.username}")
+        render_session_picker(ctrl)
         render_system_status_sidebar(ctrl)
 
         if st.button("Log out"):
@@ -551,7 +633,9 @@ def main() -> None:
                 "session_token",
                 "active_session_id",
                 "chat_display",
+                "_chat_loaded_for",
                 "_active_preview_path",
+                "_session_preview_path",
                 "_query_video_seek_sec",
                 "_query_video_seek_label",
             ):
