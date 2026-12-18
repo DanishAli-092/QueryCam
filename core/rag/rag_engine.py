@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import config
+from core.ingestion.attributes import parse_query_attributes
 from core.models.qwen_llm import QwenLLMEngine
 from core.models.sentence_encoder import SentenceTransformerEncoder
 from core.orchestration.gpu_mutex import GPUMutexOrchestrator, Phase, gpu_locked
@@ -54,13 +55,15 @@ class RAGEngine:
     def __init__(self, encoder: SentenceTransformerEncoder, vector_store: ChromaDBVectorStore,
                  metadata_store: SQLiteMetadataStore, llm: QwenLLMEngine,
                  orchestrator: GPUMutexOrchestrator | None = None,
-                 top_k: int = config.PIPELINE.rag_top_k) -> None:
+                 top_k: int = config.PIPELINE.rag_top_k,
+                 max_distance: float = config.PIPELINE.rag_max_distance) -> None:
         self.encoder = encoder
         self.vector_store = vector_store
         self.metadata_store = metadata_store
         self.llm = llm
         self.orchestrator = orchestrator or GPUMutexOrchestrator.instance()
         self.top_k = top_k
+        self.max_distance = max_distance
 
     def answer_query(self, session_id: str, query_text: str,
                       progress_callback: Callable[[str], None] | None = None) -> RAGAnswer:
@@ -68,40 +71,56 @@ class RAGEngine:
             if progress_callback is not None:
                 progress_callback(stage)
 
-        _report("Encoding query (CPU)...")
+        # Steps 1-3 are CPU-only, so they run BEFORE the GPU lock is taken.
+        _report("Encoding query and searching ChromaDB (CPU)...")
+        query_vector = self.encoder.encode_text(query_text)
+
+        # PB-17: colour / position words in the question become an exact
+        # metadata filter ("person in red on the left" -> red AND left).
+        filters = parse_query_attributes(query_text)
+        hits = []
+        if filters:
+            _report(f"Filtering by {filters}...")
+            hits = self._search(query_vector, session_id, filters)
+        if not hits:
+            # No filter words, or nothing matched them (e.g. a video ingested
+            # before PB-17 has no colour data): plain semantic search.
+            hits = self._search(query_vector, session_id, None)
+        if not hits:
+            logger.info("RAGEngine: no relevant hits for session=%s query=%r", session_id, query_text)
+            return RAGAnswer(answer_text="")  # Qwen is not loaded at all
+
+        object_ids = [h["object_id"] for h in hits]
+        timestamp_rows = self.metadata_store.fetch_timestamps(object_ids)
+        ts_by_object_id = {row["object_id"]: row for row in timestamp_rows}
+
+        # Dedupe by formatted timestamp string + sort chronologically —
+        # without this, near-duplicate keyframes produce repeated,
+        # out-of-order timestamps in similarity-rank order.
+        seen_timestamps: set[str] = set()
+        enriched: list[tuple[float, str, str, str]] = []
+        for hit in hits:
+            row = ts_by_object_id.get(hit["object_id"])
+            if row is None:
+                continue
+            ts_str = self._format_timestamp(row["timestamp_sec"])
+            if ts_str in seen_timestamps:
+                continue
+            seen_timestamps.add(ts_str)
+            extra = ""
+            if row.get("dominant_colour"):
+                extra = f" [colour: {row['dominant_colour']}, position: {row['grid_cell']}]"
+            enriched.append((row["timestamp_sec"], ts_str, hit["object_id"],
+                             f"[{ts_str}] ({row['yolo_label']}) {row['blip_caption']}{extra}"))
+        enriched.sort(key=lambda e: e[0])
+
+        formatted_timestamps = [e[1] for e in enriched]
+        deduped_object_ids = [e[2] for e in enriched]
+        context_strings = [e[3] for e in enriched]
+
+        # Step 4: only Qwen needs the GPU, so only this part holds the lock.
         _report("🔒 Acquiring GPU lock for Qwen...")
         with gpu_locked(Phase.QUERY, self.orchestrator):
-            _report("🔒 GPU locked (phase=query) — retrieving context...")
-            query_vector = self.encoder.encode_text(query_text)
-            hits = self.vector_store.similarity_search(query_vector, top_k=self.top_k, session_id=session_id)
-            if not hits:
-                logger.info("RAGEngine: no ChromaDB hits for session=%s query=%r", session_id, query_text)
-
-            object_ids = [h["object_id"] for h in hits]
-            timestamp_rows = self.metadata_store.fetch_timestamps(object_ids)
-            ts_by_object_id = {row["object_id"]: row for row in timestamp_rows}
-
-            # Dedupe by formatted timestamp string + sort chronologically —
-            # without this, near-duplicate keyframes produce repeated,
-            # out-of-order timestamps in similarity-rank order.
-            seen_timestamps: set[str] = set()
-            enriched: list[tuple[float, str, str, str]] = []
-            for hit in hits:
-                row = ts_by_object_id.get(hit["object_id"])
-                if row is None:
-                    continue
-                ts_str = self._format_timestamp(row["timestamp_sec"])
-                if ts_str in seen_timestamps:
-                    continue
-                seen_timestamps.add(ts_str)
-                enriched.append((row["timestamp_sec"], ts_str, hit["object_id"],
-                                 f"[{ts_str}] ({row['yolo_label']}) {row['blip_caption']}"))
-            enriched.sort(key=lambda e: e[0])
-
-            formatted_timestamps = [e[1] for e in enriched]
-            deduped_object_ids = [e[2] for e in enriched]
-            context_strings = [e[3] for e in enriched]
-
             try:
                 if not self.llm.is_loaded:
                     _report("🔒 Loading Qwen2.5-1.5B (GPU, 4-bit GGUF)...")
@@ -117,9 +136,20 @@ class RAGEngine:
         return RAGAnswer(answer_text=answer_text, context_object_ids=deduped_object_ids,
                          timestamps=formatted_timestamps, raw_hits=hits)
 
+    def _search(self, query_vector, session_id: str, filters: dict | None) -> list[dict]:
+        """Top-K search, keeping only close matches. Without the distance
+        check, top-K always returns 5 results, even for something that is
+        not in the video (TC-08)."""
+        hits = self.vector_store.similarity_search(query_vector, top_k=self.top_k,
+                                                   session_id=session_id, filters=filters)
+        return [h for h in hits if h["distance"] <= self.max_distance]
+
     @staticmethod
     def _format_timestamp(seconds: float) -> str:
-        millis = int(round((seconds - int(seconds)) * 1000))
-        h, rem = divmod(int(seconds), 3600)
+        # Round to whole milliseconds first, so 1.9996s becomes 00:00:02.000
+        # and never "00:00:01.1000".
+        total_ms = int(round(seconds * 1000))
+        total_sec, millis = divmod(total_ms, 1000)
+        h, rem = divmod(total_sec, 3600)
         m, s = divmod(rem, 60)
         return f"{h:02d}:{m:02d}:{s:02d}.{millis:03d}"
