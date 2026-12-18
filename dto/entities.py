@@ -87,6 +87,8 @@ class DetectedObject:
     blip_caption: str
     object_id: str = field(default_factory=_new_uuid)
     crop_image_path: Optional[str] = None
+    dominant_colour: Optional[str] = None   # PB-17, e.g. "red"
+    grid_cell: Optional[str] = None         # PB-17, e.g. "top-left"
 
 
 @dataclass
