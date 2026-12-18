@@ -36,12 +36,23 @@ from pathlib import Path
 logger = logging.getLogger("querycam.desktop_app")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-APP_DIR = Path(__file__).resolve().parent
+FROZEN = getattr(sys, "frozen", False)   # True inside the PyInstaller exe (PB-16)
+
+# Code files (app.py, .streamlit/) are inside the bundle when frozen.
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+# User data (database, logs, weights) is next to QueryCam.exe when frozen.
+DATA_DIR = (Path(sys.executable).resolve().parent if FROZEN else APP_DIR) / "data"
 STREAMLIT_ENTRY = APP_DIR / "app.py"
+
+# The same process is started a second time with this flag to run the
+# Streamlit server (see main()). This replaces `python -m streamlit run`,
+# which cannot work inside an exe: there sys.executable is QueryCam.exe
+# itself, not python.exe.
+SERVER_FLAG = "--run-streamlit"
 HOST = "127.0.0.1"   # loopback only — never exposed on the LAN (air-gapped requirement)
 PORT = 8765          # fixed, non-default port to avoid colliding with a dev instance
 WINDOW_TITLE = "Query-Cam — Offline Forensic Video Analysis"
-STARTUP_TIMEOUT_SEC = 25.0
+STARTUP_TIMEOUT_SEC = 60.0   # the exe unpacks and imports slower than plain python
 
 # Where the Streamlit/YOLO/BLIP/Qwen backend's console output goes when run
 # under the desktop shell. Writing to a real file (instead of an unread
@@ -49,7 +60,25 @@ STARTUP_TIMEOUT_SEC = 25.0
 # exceeds the OS pipe buffer during heavy ingestion logging — this is what
 # used to freeze the app at "keyframe 1/1" (child process blocks on its
 # own stdout write() once the unread PIPE buffer fills).
-BACKEND_LOG_PATH = APP_DIR / "data" / "desktop_backend.log"
+BACKEND_LOG_PATH = DATA_DIR / "desktop_backend.log"
+
+STREAMLIT_FLAGS = [
+    "--server.headless", "true",
+    "--server.address", HOST,
+    "--server.port", str(PORT),
+    "--server.enableXsrfProtection", "true",
+    "--server.maxUploadSize", "2048",       # 2GB (US-03)
+    "--browser.gatherUsageStats", "false",  # offline (TC-15)
+    "--global.developmentMode", "false",
+]
+
+
+def run_streamlit_server() -> None:
+    """Runs `streamlit run app.py` inside THIS process (child process only)."""
+    from streamlit.web import cli as streamlit_cli
+
+    sys.argv = ["streamlit", "run", str(STREAMLIT_ENTRY), *STREAMLIT_FLAGS]
+    sys.exit(streamlit_cli.main())
 
 
 def _port_is_open(host: str, port: int) -> bool:
@@ -67,16 +96,12 @@ def start_streamlit_server() -> tuple[subprocess.Popen, "object"]:
     stdout/stderr are redirected to BACKEND_LOG_PATH rather than
     subprocess.PIPE — see BACKEND_LOG_PATH's docstring for why.
     """
-    cmd = [
-        sys.executable, "-m", "streamlit", "run", str(STREAMLIT_ENTRY),
-        "--server.headless", "true",
-        "--server.address", HOST,
-        "--server.port", str(PORT),
-        "--server.enableCORS", "false",
-        "--server.enableXsrfProtection", "true",
-        "--browser.gatherUsageStats", "false",
-        "--global.developmentMode", "false",
-    ]
+    # exe:    QueryCam.exe --run-streamlit
+    # python: python desktop_app.py --run-streamlit
+    if FROZEN:
+        cmd = [sys.executable, SERVER_FLAG]
+    else:
+        cmd = [sys.executable, str(Path(__file__).resolve()), SERVER_FLAG]
     logger.info("Starting Streamlit backend: %s", " ".join(cmd))
     logger.info("Backend console output is being written to: %s", BACKEND_LOG_PATH)
 
@@ -104,6 +129,10 @@ def wait_for_server(host: str, port: int, timeout_sec: float) -> bool:
 
 
 def main() -> None:
+    if SERVER_FLAG in sys.argv:
+        run_streamlit_server()  # this is the child process: be the server, not the window
+        return
+
     if _port_is_open(HOST, PORT):
         logger.warning(
             "Port %d is already in use — assuming a Query-Cam server is "
