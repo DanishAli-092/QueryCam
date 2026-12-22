@@ -63,12 +63,23 @@ class OpenCVMotionFilter:
         motion_area_ratio: float = config.PIPELINE.motion_area_ratio,
         frame_size: tuple[int, int] = config.PIPELINE.frame_size,
         min_keyframe_gap_sec: float = config.PIPELINE.min_keyframe_gap_sec,
+        use_mog2: bool = config.PIPELINE.motion_use_mog2,
+        mog2_history: int = config.PIPELINE.mog2_history,
+        mog2_var_threshold: float = config.PIPELINE.mog2_var_threshold,
+        min_blob_ratio: float = config.PIPELINE.motion_min_blob_ratio,
+        warmup_sec: float = config.PIPELINE.motion_warmup_sec,
     ) -> None:
         self.fps_target = fps_target
         self.pixel_diff_threshold = pixel_diff_threshold
         self.motion_area_ratio = motion_area_ratio
         self.min_keyframe_gap_sec = min_keyframe_gap_sec
         self.frame_size = frame_size
+        # MOG2 + blob settings (see config.py and _largest_blob_ratio()).
+        self.use_mog2 = use_mog2
+        self.mog2_history = mog2_history
+        self.mog2_var_threshold = mog2_var_threshold
+        self.min_blob_ratio = min_blob_ratio
+        self.warmup_sec = warmup_sec
         # frame_id -> resized BGR ndarray, populated only for detected
         # keyframes so the AI pipeline (YOLO/BLIP loop) never re-decodes
         # the video — this is the "Batch Ingestion" optimization mandate.
@@ -137,6 +148,15 @@ class OpenCVMotionFilter:
         keyframe_count = 0
         motion_count = 0                         # frames with motion (rule 1)
         last_keyframe_sec: float | None = None   # time of the last keyframe (rule 2)
+        # Diagnostics only (logged at the end, used to tune the thresholds):
+        motion_scores: list[float] = []          # motion score (0..1 of frame) of each checked sample
+        brightness_sum = 0.0                     # to report the video's mean brightness
+        # A new background model for every video (MOG2 learns this camera's
+        # normal look, pixel by pixel, while the video is read).
+        subtractor = (cv2.createBackgroundSubtractorMOG2(
+            history=self.mog2_history, varThreshold=self.mog2_var_threshold, detectShadows=True)
+            if self.use_mog2 else None)
+        warmup_samples = int(round(self.warmup_sec * self.fps_target))
 
         while True:
             if native_index % sample_stride != 0:
@@ -156,12 +176,24 @@ class OpenCVMotionFilter:
 
             timestamp_sec = native_index / native_fps
 
-            # Rule 1 (motion): compare with the previous sampled frame. The
-            # first sampled frame is only the reference for the next one; it
-            # is not a keyframe by itself. So a video with no motion at all
-            # keeps zero frames (TC-18).
-            has_motion = prev_gray is not None and self._is_motion_detected(prev_gray, gray)
+            # Rule 1 (motion). The first sampled frame is never a keyframe by
+            # itself, so a video with no motion at all keeps zero frames (TC-18).
+            has_motion = False
+            if subtractor is not None:
+                # MOG2: compare this frame with the learned background and
+                # take the size of the largest moving region (blob).
+                foreground = subtractor.apply(gray)
+                if sampled_index >= max(1, warmup_samples):  # still learning before this
+                    score = self._largest_blob_ratio(foreground)
+                    motion_scores.append(score)
+                    has_motion = score >= self.min_blob_ratio
+            elif prev_gray is not None:
+                # Old method: changed area between this and the previous sample.
+                score = self._changed_ratio(prev_gray, gray)
+                motion_scores.append(score)
+                has_motion = score > self.motion_area_ratio
             prev_gray = gray  # always updated, so motion is still checked every 0.2s
+            brightness_sum += float(gray.mean())
 
             # Rule 2 (time gap): at most one keyframe per min_keyframe_gap_sec.
             # The tiny 1e-6 absorbs float rounding (5 x 0.2s = 0.9999999...).
@@ -209,6 +241,8 @@ class OpenCVMotionFilter:
             reduction_pct * 100,
             config.PIPELINE.min_keyframe_reduction_pct * 100,
         )
+        self._log_motion_diagnostics(Path(video_path).name, motion_scores,
+                                     brightness_sum / max(sampled_index, 1))
         if sampled_index > 0 and reduction_pct < config.PIPELINE.min_keyframe_reduction_pct:
             logger.warning(
                 "Motion filter reduction (%.1f%%) fell short of the SDS >=60%% target "
@@ -322,6 +356,52 @@ class OpenCVMotionFilter:
         small moving region register even though it's a tiny percentage
         of a large, otherwise-static CCTV frame).
         """
+        return self._changed_ratio(prev_gray, curr_gray) > self.motion_area_ratio
+
+    def _changed_ratio(self, prev_gray: np.ndarray, curr_gray: np.ndarray) -> float:
+        """Fraction of pixels (0..1) whose brightness changed by more than
+        pixel_diff_threshold between two sampled frames."""
         diff = cv2.absdiff(prev_gray, curr_gray)
-        changed_ratio = float(np.mean(diff > self.pixel_diff_threshold))
-        return changed_ratio > self.motion_area_ratio
+        return float(np.mean(diff > self.pixel_diff_threshold))
+
+    @staticmethod
+    def _largest_blob_ratio(foreground: np.ndarray) -> float:
+        """Size (0..1 of the frame) of the largest connected moving region in
+        a MOG2 foreground mask.
+
+        MOG2 marks foreground as 255 and shadows as 127; shadows are ignored.
+        A small 3x3 opening removes scattered noise pixels, then the pixels
+        that touch each other are joined into blobs. A person is one large
+        blob; camera noise is many tiny ones, so only the largest blob counts.
+        """
+        mask = (foreground == 255).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if count <= 1:  # label 0 is the background
+            return 0.0
+        return float(stats[1:, cv2.CC_STAT_AREA].max()) / mask.size
+
+    def _log_motion_diagnostics(self, video_name: str, motion_scores: list[float],
+                                mean_brightness: float) -> None:
+        """Logs the motion score across the video and how many samples WOULD
+        count as motion at other thresholds. Logging only: it changes nothing,
+        it shows which threshold fits the footage."""
+        if not motion_scores:
+            return
+        scores = np.array(motion_scores) * 100  # as percent of the frame
+        p50, p90, p99 = np.percentile(scores, [50, 90, 99])
+        if self.use_mog2:
+            method = "MOG2 largest moving blob"
+            threshold_pct = self.min_blob_ratio * 100
+            what_if_pcts = (0.05, 0.1, 0.2, 0.5, 1, 2)
+        else:
+            method = f"changed area, pixel diff > {self.pixel_diff_threshold}"
+            threshold_pct = self.motion_area_ratio * 100
+            what_if_pcts = (0.25, 0.5, 1, 2, 3, 4)
+        what_if = ", ".join(f"{pct:g}%: {int(np.sum(scores > pct))}" for pct in what_if_pcts)
+        logger.info(
+            "Motion diagnostics(%s): %s (%% of frame): median %.2f, p90 %.2f, p99 %.2f, max %.2f "
+            "| samples with motion if threshold were [%s] (current %.2f%%) | mean brightness %.0f/255",
+            video_name, method, p50, p90, p99, float(scores.max()),
+            what_if, threshold_pct, mean_brightness,
+        )
