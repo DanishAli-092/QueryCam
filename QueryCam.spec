@@ -17,6 +17,7 @@ from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, collect_s
 datas = [
     ("app.py", "."),                                  # Streamlit runs this file as a script
     (".streamlit/config.toml", ".streamlit"),
+    ("assets", "assets"),                             # logo.svg (pages) and logo.ico (window)
     ("core/storage/schema.sql", "core/storage"),      # read at start-up by SQLiteMetadataStore
 ]
 binaries = []
@@ -62,6 +63,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="QueryCam",
+    icon="assets/logo.ico",
     console=False,          # windowed app: no black console box
 )
 
