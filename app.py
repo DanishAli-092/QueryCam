@@ -16,6 +16,7 @@ import streamlit as st
 
 import config
 from core.controller import QueryCamController
+from core.ingestion.attributes import colour_text
 from core.monitor import get_system_stats
 from core.video_utils import ensure_browser_playable as _ensure_browser_playable
 from core.video_utils import get_video_properties, format_duration
@@ -391,7 +392,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                         st.image(obj["crop_image_path"], width=120)
                         st.caption(f"{obj['yolo_label']} ({obj['confidence']:.2f})")
                         if obj.get("dominant_colour"):
-                            st.caption(f"{obj['dominant_colour']} · {obj['grid_cell']}")
+                            st.caption(f"{colour_text(obj['dominant_colour'])} · {obj['grid_cell']}")
                 st.divider()
 
 
