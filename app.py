@@ -419,7 +419,8 @@ def _load_chat_from_db(ctrl: QueryCamController, session_id: str) -> list[dict]:
     for record in ctrl.get_chat_history(session_id):
         messages.append({"role": "user", "content": record.query_text})
         messages.append({"role": "assistant", "content": record.answer_text,
-                         "timestamps": ctrl.get_record_timestamps(record)})
+                         "timestamps": ctrl.get_record_timestamps(record),
+                         "details": ctrl.get_record_details(record)})
     return messages
 
 
@@ -437,6 +438,7 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
             with chat_box.chat_message(msg["role"]):
                 st.write(msg["content"])
                 timestamps = msg.get("timestamps") or []
+                details = msg.get("details") or []
                 if timestamps:
                     st.caption("🎯 Click a timestamp to jump to that moment in the video:")
                     btn_cols = st.columns(min(len(timestamps), 4))
@@ -449,6 +451,11 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
                             ):
                                 st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(ts)
                                 st.session_state["_query_video_seek_label"] = ts
+                            # Label and position (colour only if asked) straight
+                            # from SQLite, so every timestamp is described even
+                            # if the LLM's answer text leaves it out.
+                            if t_idx < len(details):
+                                st.caption(details[t_idx])
 
     with col_video:
         st.markdown("##### 🎬 Evidence Video Player")
@@ -496,7 +503,8 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
 
         if result.success:
             st.session_state.chat_display.append(
-                {"role": "assistant", "content": result.answer, "timestamps": result.timestamps}
+                {"role": "assistant", "content": result.answer, "timestamps": result.timestamps,
+                 "details": result.details}
             )
             if result.timestamps:
                 st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(result.timestamps[0])
