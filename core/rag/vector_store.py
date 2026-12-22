@@ -141,24 +141,28 @@ class ChromaDBVectorStore:
         else:
             where_filter = {"$and": conditions}
 
-        results = self._collection.query(
-            query_embeddings=[query_embedding.tolist()],
-            n_results=top_k,
-            where=where_filter,
-        )
+        # Exact search: compare the question with EVERY vector of this session.
+        # collection.query() uses an approximate index (HNSW) over all videos;
+        # with a filter it missed good matches and could fail with "Cannot
+        # return the results in a contigious 2D array". One video has at most
+        # a few thousand vectors, so the exact comparison is still fast.
+        stored = self._collection.get(where=where_filter,
+                                      include=["embeddings", "documents", "metadatas"])
+        if not stored["ids"]:
+            return []
+        vectors = np.asarray(stored["embeddings"], dtype=float)
+        query = np.asarray(query_embedding, dtype=float).ravel()
+        # Cosine distance = 1 - cosine similarity (0 = same meaning).
+        similarity = vectors @ query / (np.linalg.norm(vectors, axis=1) * np.linalg.norm(query))
+        distances = 1.0 - similarity
 
         hits: list[dict] = []
-        ids = results.get("ids", [[]])[0]
-        documents = results.get("documents", [[]])[0]
-        distances = results.get("distances", [[]])[0]
-        metadatas = results.get("metadatas", [[]])[0]
-
-        for object_id, caption, distance, meta in zip(ids, documents, distances, metadatas):
+        for i in np.argsort(distances, kind="stable")[:top_k]:  # best match first
             hits.append({
-                "object_id": object_id,
-                "caption": caption,
-                "distance": distance,
-                "metadata": meta,
+                "object_id": stored["ids"][i],
+                "caption": stored["documents"][i],
+                "distance": float(distances[i]),
+                "metadata": stored["metadatas"][i],
             })
         return hits
 
