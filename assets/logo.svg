@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- Yellow evidence tag (with its string hole) carrying the letter Q -->
+  <path fill="#f4c430" fill-rule="evenodd" d="M16 2H32L42 13V46H6V13Z M24 6.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4Z"/>
+  <circle cx="24" cy="28" r="9" fill="none" stroke="#1d1a08" stroke-width="4.5"/>
+  <path d="M27 31L34 39" stroke="#1d1a08" stroke-width="4.5"/>
+</svg>
