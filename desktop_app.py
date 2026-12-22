@@ -51,7 +51,8 @@ STREAMLIT_ENTRY = APP_DIR / "app.py"
 SERVER_FLAG = "--run-streamlit"
 HOST = "127.0.0.1"   # loopback only — never exposed on the LAN (air-gapped requirement)
 PORT = 8765          # fixed, non-default port to avoid colliding with a dev instance
-WINDOW_TITLE = "Query-Cam — Offline Forensic Video Analysis"
+WINDOW_TITLE = "QueryCam"
+ICON_PATH = APP_DIR / "assets" / "logo.ico"
 STARTUP_TIMEOUT_SEC = 60.0   # the exe unpacks and imports slower than plain python
 
 # Where the Streamlit/YOLO/BLIP/Qwen backend's console output goes when run
@@ -178,6 +179,12 @@ def main() -> None:
     # engine actually launches, not at create_window() time).
     webview.settings["ALLOW_DOWNLOADS"] = True
 
+    # Windows groups taskbar buttons by program. Without its own id our window
+    # is shown under python.exe, with the Python icon.
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("QueryCam.Desktop")
+
     window = webview.create_window(
         WINDOW_TITLE,
         url=f"http://{HOST}:{PORT}",
@@ -188,7 +195,7 @@ def main() -> None:
     )
     # gui=None lets pywebview auto-pick the OS-native backend: WebView2 on
     # Windows (Quadro M1200 target), Cocoa/WebKit on macOS, GTK/Qt on Linux.
-    webview.start()
+    webview.start(icon=str(ICON_PATH))
 
 
 if __name__ == "__main__":
