@@ -93,6 +93,7 @@ class RAGEngine:
         object_ids = [h["object_id"] for h in hits]
         timestamp_rows = self.metadata_store.fetch_timestamps(object_ids)
         ts_by_object_id = {row["object_id"]: row for row in timestamp_rows}
+        hits = self._spread_over_time(hits, ts_by_object_id)
 
         # Dedupe by formatted timestamp string + sort chronologically —
         # without this, near-duplicate keyframes produce repeated,
@@ -134,12 +135,35 @@ class RAGEngine:
                          timestamps=formatted_timestamps, raw_hits=hits)
 
     def _search(self, query_vector, session_id: str, filters: dict | None) -> list[dict]:
-        """Top-K search, keeping only close matches. Without the distance
-        check, top-K always returns 5 results, even for something that is
-        not in the video (TC-08)."""
-        hits = self.vector_store.similarity_search(query_vector, top_k=self.top_k,
+        """Candidate search, best match first, keeping only close matches.
+        Without the distance check the search always returns results, even
+        for something that is not in the video (TC-08)."""
+        candidates = max(self.top_k, config.PIPELINE.rag_candidates)
+        hits = self.vector_store.similarity_search(query_vector, top_k=candidates,
                                                    session_id=session_id, filters=filters)
         return [h for h in hits if h["distance"] <= self.max_distance]
+
+    def _spread_over_time(self, hits: list[dict], rows: dict[str, dict]) -> list[dict]:
+        """Picks the top_k hits so that they cover different moments.
+
+        Round 1: best matches that are at least rag_min_gap_sec apart.
+        Round 2: if places are left (short video), fill them with the next
+        best matches, but never the same moment twice.
+        """
+        chosen: list[dict] = []
+        times: list[float] = []
+        for min_gap in (config.PIPELINE.rag_min_gap_sec, 0.001):
+            for hit in hits:
+                if len(chosen) == self.top_k:
+                    return chosen
+                row = rows.get(hit["object_id"])
+                if row is None:
+                    continue
+                second = row["timestamp_sec"]
+                if all(abs(second - t) >= min_gap for t in times):
+                    chosen.append(hit)
+                    times.append(second)
+        return chosen
 
     @staticmethod
     def _context_line(ts_str: str, row: dict) -> str:
@@ -149,7 +173,9 @@ class RAGEngine:
         Plain words (no brackets or tags) so the small LLM does not copy
         machine-style text into its answer."""
         line = f"At {ts_str}: a {row['yolo_label']}"
-        if row.get("dominant_colour"):
+        if row.get("dominant_colour") == "unknown":
+            line += ", colour unknown"
+        elif row.get("dominant_colour"):
             line += f", mainly {row['dominant_colour']}"
         if row.get("grid_cell"):
             line += f", in the {row['grid_cell']} of the frame"
