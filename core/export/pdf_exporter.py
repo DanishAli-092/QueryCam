@@ -79,7 +79,7 @@ class PDFExporter:
         self.format_layout()
         pdf.add_page()
         pdf.set_font("Helvetica", "B", 20)
-        pdf.cell(0, 15, "Query-Cam Forensic Analysis Report", ln=True, align="C")
+        pdf.cell(0, 15, "QueryCam Forensic Analysis Report", ln=True, align="C")
         pdf.set_font("Helvetica", "", 11)
         pdf.ln(4)
         pdf.cell(0, 8, f"Video Session ID: {session_id}", ln=True)
@@ -89,7 +89,7 @@ class PDFExporter:
         pdf.cell(0, 8, f"Total Interactions Included: {num_records}", ln=True)
         pdf.set_font("Helvetica", "I", 9)
         pdf.ln(6)
-        pdf.multi_cell(0, 5, "This report was generated entirely offline by Query-Cam.")
+        pdf.multi_cell(0, 5, "This report was generated entirely offline by QueryCam.")
 
     # Evidence image is capped to this box (mm), aspect ratio preserved —
     # keeps it from overflowing onto an orphan page (FPDF's auto-page-break
