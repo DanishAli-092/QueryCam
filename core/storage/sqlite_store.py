@@ -496,6 +496,7 @@ class SQLiteMetadataStore:
         rows = self._conn.execute(
             f"""SELECT do.object_id, do.yolo_label, do.blip_caption, do.crop_image_path,
                        do.dominant_colour, do.grid_cell,
+                       do.bbox_x, do.bbox_y, do.bbox_w, do.bbox_h,
                        f.session_id, f.frame_index, f.timestamp_sec, f.frame_image_path
                 FROM DETECTED_OBJECT do
                 JOIN FRAME f ON f.frame_id = do.frame_id
