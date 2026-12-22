@@ -107,11 +107,8 @@ class RAGEngine:
             if ts_str in seen_timestamps:
                 continue
             seen_timestamps.add(ts_str)
-            extra = ""
-            if row.get("dominant_colour"):
-                extra = f" [colour: {row['dominant_colour']}, position: {row['grid_cell']}]"
             enriched.append((row["timestamp_sec"], ts_str, hit["object_id"],
-                             f"[{ts_str}] ({row['yolo_label']}) {row['blip_caption']}{extra}"))
+                             self._context_line(ts_str, row)))
         enriched.sort(key=lambda e: e[0])
 
         formatted_timestamps = [e[1] for e in enriched]
@@ -143,6 +140,20 @@ class RAGEngine:
         hits = self.vector_store.similarity_search(query_vector, top_k=self.top_k,
                                                    session_id=session_id, filters=filters)
         return [h for h in hits if h["distance"] <= self.max_distance]
+
+    @staticmethod
+    def _context_line(ts_str: str, row: dict) -> str:
+        """One retrieved object as a plain-English sentence for Qwen, e.g.
+        'At 00:24:10.200: a person, mainly black, in the middle-right of the
+        frame. Caption: "a man in a black shirt".'
+        Plain words (no brackets or tags) so the small LLM does not copy
+        machine-style text into its answer."""
+        line = f"At {ts_str}: a {row['yolo_label']}"
+        if row.get("dominant_colour"):
+            line += f", mainly {row['dominant_colour']}"
+        if row.get("grid_cell"):
+            line += f", in the {row['grid_cell']} of the frame"
+        return f'{line}. Caption: "{row["blip_caption"]}".'
 
     @staticmethod
     def _format_timestamp(seconds: float) -> str:
