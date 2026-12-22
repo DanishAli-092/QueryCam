@@ -14,6 +14,8 @@ Run order: 01, 02, the first part of 03 (dataset), 04 (training), then the later
 | `notebooks/04_train_yolo11n.ipynb` | Unzips the merged set, writes the dataset yaml files, fine-tunes YOLO11n and scores `best.pt` per class. |
 | `notebooks/05_modelb_sources.ipynb` | Model B: downloads FiDaSS, Monash Guns and the Roboflow weapon set, and keeps the small-box CCTV subsets. |
 | `notebooks/06_modelb_build.ipynb` | Model B: builds the YOLO dataset (FiDaSS, Seville, Monash for training only) and adds YOLO11x pseudo-labels for unlabelled classes. Its last cells apply the label review and convert to the 8 final classes. |
+| `notebooks/07_modelb_cctv_sources.ipynb` | Model B: adds traffic cameras (MIO-TCD), Bengaluru city cameras (UVH-26) and security cameras (MEVA), with the bag label review. |
+| `notebooks/08_modelb_merge.ipynb` | Model B: merges all sources into the final 8-class dataset, with whole cameras held out for validation and test. |
 
 ## Training setup (Model A)
 
