@@ -7,15 +7,19 @@ Streamlit entrypoint — SDS §7 UI/UX Design.
 
 from __future__ import annotations
 
+import base64
+import html
 import logging
 import shutil
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import config
 from core.controller import QueryCamController
+from core.evidence_image import exhibit_frame
 from core.ingestion.attributes import colour_text
 from core.monitor import get_system_stats
 from core.video_utils import ensure_browser_playable as _ensure_browser_playable
@@ -24,7 +28,9 @@ from core.video_utils import get_video_properties, format_duration
 logger = logging.getLogger("querycam.app")
 
 logging.basicConfig(level=logging.INFO)
-st.set_page_config(page_title="Query-Cam", page_icon="🎥", layout="wide")
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+LOGO_URI = "data:image/svg+xml;base64," + base64.b64encode((ASSETS_DIR / "logo.svg").read_bytes()).decode()
+st.set_page_config(page_title="QueryCam", page_icon=str(ASSETS_DIR / "logo.ico"), layout="wide")
 
 st.markdown(
     """
@@ -35,22 +41,50 @@ st.markdown(
         [data-testid="stToolbar"] {visibility: hidden;}
         [data-testid="stDecoration"] {visibility: hidden;}
 
+        /* Less empty space around the page, so the question box stays in view. */
+        .block-container { padding: 1.5rem 2.5rem 2rem; }
+
         .qc-pill {
             display: inline-flex; align-items: center; gap: 5px;
             padding: 3px 10px; border-radius: 999px;
             font-size: 0.78rem; font-weight: 600; margin: 2px 4px 2px 0;
             white-space: nowrap;
         }
-        .qc-pill-locked  { background: #3a1414; color: #ff8080; border: 1px solid #ff8080; }
-        .qc-pill-loaded  { background: #123a1e; color: #4ade80; border: 1px solid #4ade80; }
-        .qc-pill-idle    { background: #23262d; color: #9aa1ac; border: 1px solid #444a55; }
+        .qc-pill-locked  { background: #4a3f14; color: #f7d86a; border: 1px solid #8a7526; }
+        .qc-pill-loaded  { background: #2c4335; color: #a5d8b8; border: 1px solid #5a8a6c; }
+        .qc-pill-idle    { background: #393c3f; color: #b7babc; border: 1px solid #54585c; }
+        .qc-card-title { font-size: 0.85rem; color: #b7babc; margin: 6px 0; }
 
-        .qc-card {
-            border: 1px solid #333844; border-radius: 10px;
-            padding: 10px 12px; margin-bottom: 10px; background: #14161b;
-        }
-        .qc-card-title { font-size: 0.72rem; text-transform: uppercase;
-                         letter-spacing: 0.06em; color: #8b93a1; margin-bottom: 6px; }
+        /* Dark text on the yellow buttons (white on yellow is hard to read). */
+        button[kind="primary"], button[kind="primaryFormSubmit"],
+        button[kind="primary"] p, button[kind="primaryFormSubmit"] p { color: #1d1a08 !important; }
+        [data-baseweb="tag"] span { color: #1d1a08 !important; }
+
+        /* Logo and name: on the login page and at the top of the sidebar. */
+        .qc-login { text-align: center; margin: 5vh 0 1rem; }
+        .qc-login img { width: 84px; height: 84px; }
+        .qc-login .qc-name { font-size: 2.2rem; font-weight: 700; line-height: 1.3; margin-top: 0.6rem; }
+        .qc-login p { font-size: 1.1rem; margin: 0; }
+        .qc-login small { color: #b7babc; font-size: 0.85rem; }
+        .qc-brand { display: flex; align-items: center; gap: 10px; font-size: 1.25rem; font-weight: 600; }
+        .qc-brand img { width: 32px; height: 32px; }
+
+        /* Exhibits: number tag like the yellow markers at a crime scene. */
+        .qc-num { display: inline-block; min-width: 24px; line-height: 24px; text-align: center;
+                  background: #f4c430; color: #1d1a08; font-weight: 700; border-radius: 2px; }
+        .qc-ex { position: relative; height: 120px; background: #8f9496; border-radius: 3px; overflow: hidden; }
+        .qc-ex img { width: 100%; height: 100%; object-fit: contain; }
+        .qc-ex .qc-num { position: absolute; top: 0; left: 0; border-radius: 3px 0 2px 0; }
+        /* Up to 5 exhibits in a row, all the same size. In a small window the
+           rest move to the next line, not get squeezed. */
+        [data-testid="stChatMessage"] [data-testid="stHorizontalBlock"] {
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(max(76px, 15%), 1fr)); }
+        [data-testid="stChatMessage"] [data-testid="column"] { width: 100%; min-width: 0; }
+        [data-testid="stChatMessage"] button p { white-space: nowrap; }
+        .qc-ex-text { font-size: 0.8rem; line-height: 1.35; color: #c9cccd; margin: 0 0 8px; }
+        .qc-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 10px; }
+        .qc-facts span { font-size: 0.8rem; color: #b7babc; }
+        .qc-facts b { font-weight: 600; font-variant-numeric: tabular-nums; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -58,8 +92,7 @@ st.markdown(
 
 
 def _pill(label: str, kind: str) -> str:
-    icon = {"locked": "🔒", "loaded": "🟢", "idle": "⚪"}[kind]
-    return f'<span class="qc-pill qc-pill-{kind}">{icon} {label}</span>'
+    return f'<span class="qc-pill qc-pill-{kind}">{label}</span>'
 
 
 def _timestamp_to_seconds(ts_str: str) -> int:
@@ -95,7 +128,7 @@ def _switch_session(session_id: str, video_path: str) -> None:
     st.session_state.active_session_id = session_id
     st.session_state["chat_display"] = []
     st.session_state["_query_video_seek_sec"] = 0
-    st.session_state["_query_video_seek_label"] = None
+    st.session_state["_exhibit"] = None
     preview = None
     if Path(video_path).exists():
         with st.spinner("Preparing video preview..."):
@@ -128,12 +161,11 @@ def render_session_picker(ctrl: QueryCamController) -> None:
 
 
 def render_system_status_sidebar(ctrl: QueryCamController) -> None:
-    if st.button("🔄 Refresh status", use_container_width=True):
+    if st.button("Refresh status", use_container_width=True):
         st.rerun()
 
     stats = get_system_stats()
 
-    st.markdown('<div class="qc-card">', unsafe_allow_html=True)
     st.markdown('<div class="qc-card-title">VRAM (4GB budget)</div>', unsafe_allow_html=True)
     if stats["vram_used_mb"] is not None:
         used, total = stats["vram_used_mb"], stats["vram_total_mb"]
@@ -143,19 +175,15 @@ def render_system_status_sidebar(ctrl: QueryCamController) -> None:
                    f"({stats['gpu_util_pct']:.0f}% GPU util)")
     else:
         st.caption("No NVIDIA GPU detected on this host — running CPU-only.")
-    st.markdown('</div>', unsafe_allow_html=True)
 
     if stats["cpu_pct"] is not None:
-        st.markdown('<div class="qc-card">', unsafe_allow_html=True)
         st.markdown('<div class="qc-card-title">CPU / RAM (16GB budget)</div>', unsafe_allow_html=True)
         st.progress(min(stats["ram_used_gb"] / stats["ram_total_gb"], 1.0))
         st.caption(f"CPU {stats['cpu_pct']:.0f}%  ·  RAM {stats['ram_used_gb']:.1f}/{stats['ram_total_gb']:.1f} GB")
-        st.markdown('</div>', unsafe_allow_html=True)
 
     model_status = ctrl.get_model_status()
     phase = model_status["gpu_lock_phase"]
 
-    st.markdown('<div class="qc-card">', unsafe_allow_html=True)
     st.markdown('<div class="qc-card-title">Model status (GPU Mutex Lock)</div>', unsafe_allow_html=True)
     badges = []
     for m in model_status["models"]:
@@ -167,7 +195,6 @@ def render_system_status_sidebar(ctrl: QueryCamController) -> None:
             text = f"Locked ({phase})" if m["loaded"] else "Released"
         badges.append(_pill(f"{m['name']}: {text}", kind))
     st.markdown("".join(badges), unsafe_allow_html=True)
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 def render_hardware_proof(ctrl: QueryCamController, session_id: str) -> None:
@@ -197,7 +224,7 @@ def render_hardware_proof(ctrl: QueryCamController, session_id: str) -> None:
             st.metric(
                 "Motion filter reduction",
                 f"{actual_pct:.1f}%",
-                delta=f"{'✅ meets' if met else '⚠️ below'} {target_pct:.0f}% target",
+                delta=f"{'meets' if met else 'below'} {target_pct:.0f}% target",
                 delta_color="normal" if met else "inverse",
             )
             st.caption(
@@ -212,7 +239,7 @@ def render_hardware_proof(ctrl: QueryCamController, session_id: str) -> None:
             st.metric(
                 "Peak VRAM this run",
                 f"{peak_status['peak_gb']:.2f} GB",
-                delta=f"{'✅ within' if met else '⚠️ exceeded'} {peak_status['budget_gb']:.2f}GB budget",
+                delta=f"{'within' if met else 'exceeded'} {peak_status['budget_gb']:.2f}GB budget",
                 delta_color="normal" if met else "inverse",
             )
             st.caption(f"Hard ceiling: {config.HARDWARE.total_vram_gb:.0f}GB total VRAM "
@@ -246,42 +273,48 @@ def is_authenticated() -> bool:
 
 
 def render_login(ctrl: QueryCamController) -> None:
-    st.title("🎥 Query-Cam")
-    st.caption("Offline Forensic Video Analysis — 100% air-gapped, no cloud dependency.")
+    # Middle column only, so the form is not stretched over the whole window.
+    _, middle, _ = st.columns([1, 1.2, 1])
+    with middle:
+        st.markdown(
+            f'<div class="qc-login"><img src="{LOGO_URI}" alt="QueryCam logo">'
+            '<div class="qc-name">QueryCam</div><p>Ask the footage.</p>'
+            '<small>Your videos stay on this computer.</small></div>',
+            unsafe_allow_html=True,
+        )
+        tab_login, tab_register = st.tabs(["Login", "Create Account"])
 
-    tab_login, tab_register = st.tabs(["Login", "Create Account"])
-
-    with tab_login:
-        with st.form("login_form"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Login", use_container_width=True)
-        if submitted:
-            result = ctrl.auth.authenticate(username, password)
-            if result.success:
-                st.session_state.user_id = result.user.user_id
-                st.session_state.username = result.user.username
-                st.session_state.session_token = result.token
-                ctrl.update_ui_display("login_success")
-                st.rerun()
-            else:
-                if "locked" in result.message.lower():
-                    st.error("Account locked. Contact admin.")
+        with tab_login:
+            with st.form("login_form"):
+                username = st.text_input("Username")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button("Login", type="primary", use_container_width=True)
+            if submitted:
+                result = ctrl.auth.authenticate(username, password)
+                if result.success:
+                    st.session_state.user_id = result.user.user_id
+                    st.session_state.username = result.user.username
+                    st.session_state.session_token = result.token
+                    ctrl.update_ui_display("login_success")
+                    st.rerun()
                 else:
-                    st.error(result.message)
+                    if "locked" in result.message.lower():
+                        st.error("Account locked. Contact admin.")
+                    else:
+                        st.error(result.message)
 
-    with tab_register:
-        with st.form("register_form"):
-            new_username = st.text_input("Choose a username")
-            new_password = st.text_input("Choose a password", type="password")
-            reg_submitted = st.form_submit_button("Create Account", use_container_width=True)
-        if reg_submitted:
-            result = ctrl.auth.register(new_username, new_password)
-            (st.success if result.success else st.error)(result.message)
+        with tab_register:
+            with st.form("register_form"):
+                new_username = st.text_input("Choose a username")
+                new_password = st.text_input("Choose a password", type="password")
+                reg_submitted = st.form_submit_button("Create Account", type="primary", use_container_width=True)
+            if reg_submitted:
+                result = ctrl.auth.register(new_username, new_password)
+                (st.success if result.success else st.error)(result.message)
 
 
 def render_ingestion_tab(ctrl: QueryCamController) -> None:
-    st.subheader("📤 Video Ingestion")
+    st.subheader("Video Ingestion")
     st.caption("Upload local CCTV footage (MP4/AVI). Processing never leaves this machine.")
 
     uploaded = st.file_uploader("Select video file", type=["mp4", "avi"])
@@ -312,7 +345,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
 
         if is_long_video:
             st.warning(
-                f"⏱ **Long-format footage detected** ({format_duration(duration_sec)}, {file_size_mb:.1f} MB). "
+                f"**Long-format footage detected** ({format_duration(duration_sec)}, {file_size_mb:.1f} MB). "
                 f"5 FPS motion filtering and strided YOLO rendering are active to keep memory within the 16GB RAM / 4GB VRAM ceiling."
             )
 
@@ -354,7 +387,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                 st.session_state["chat_display"] = []
                 st.session_state["_session_preview_path"] = st.session_state.get("_active_preview_path")
                 st.session_state["_query_video_seek_sec"] = 0
-                st.session_state["_query_video_seek_label"] = None
+                st.session_state["_exhibit"] = None
             else:
                 st.error(result.message)
 
@@ -384,7 +417,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
 
             for frame_id, block in frames.items():
                 st.image(block["frame_image_path"], width=480)
-                st.caption(f"⏱ {block['timestamp_sec']:.2f}s — {len(block['objects'])} detection(s)")
+                st.caption(f"{block['timestamp_sec']:.2f}s — {len(block['objects'])} detection(s)")
 
                 obj_cols = st.columns(min(len(block["objects"]), 5))
                 for i, obj in enumerate(block["objects"]):
@@ -397,14 +430,16 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
 
 
 def render_query_tab(ctrl: QueryCamController) -> None:
-    st.subheader("🔎 Forensic Query")
+    st.subheader("Forensic Query")
 
     if not st.session_state.get("active_session_id"):
         st.info("Ingest a video first (Video Ingestion tab) to enable querying.")
         return
 
     session_id = st.session_state.active_session_id
-    st.caption(f"Active session: `{session_id}`")
+    video_name = next((Path(s["video_path"]).name for s in ctrl.get_user_sessions(st.session_state.user_id)
+                       if s["session_id"] == session_id), session_id)
+    st.markdown(f"**{html.escape(video_name)}**")
 
     # Load this session's saved chat from SQLite once (US-10 / TC-25), so an
     # old video reopened from the sidebar shows its past questions too.
@@ -420,9 +455,117 @@ def _load_chat_from_db(ctrl: QueryCamController, session_id: str) -> list[dict]:
     for record in ctrl.get_chat_history(session_id):
         messages.append({"role": "user", "content": record.query_text})
         messages.append({"role": "assistant", "content": record.answer_text,
-                         "timestamps": ctrl.get_record_timestamps(record),
-                         "details": ctrl.get_record_details(record)})
+                         "evidence": ctrl.get_evidence(record.retrieved_context_ids, record.query_text)})
     return messages
+
+
+def _short_time(seconds: float) -> str:
+    """27.6 -> "0:27", 1492 -> "24:52", 3725 -> "1:02:05" (for the small buttons)."""
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+@st.cache_data(max_entries=500, show_spinner=False)
+def _image_data_uri(path: str) -> str:
+    """A saved crop as text that can be placed inside HTML ("" if missing)."""
+    file = Path(path)
+    if not path or not file.exists():
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(file.read_bytes()).decode()
+
+
+def _select_exhibit(msg_idx: int, number: int, exhibit: dict) -> None:
+    """Makes one exhibit the current one: its frame is shown and the video
+    jumps to its time. Used as a button callback, so the state is already
+    updated when the panel is drawn again."""
+    st.session_state["_exhibit"] = {"msg_idx": msg_idx, "number": number, **exhibit}
+    st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(exhibit["timestamp"])
+    st.session_state["_seek_count"] = st.session_state.get("_seek_count", 0) + 1
+
+
+def _render_exhibits(session_id: str, msg_idx: int, evidence: list[dict]) -> None:
+    """The numbered exhibits of one answer: picture, clickable time, and
+    label / colour (only if asked) / position from SQLite."""
+    current = st.session_state.get("_exhibit") or {}
+    columns = st.columns(5, gap="small")
+    for i, exhibit in enumerate(evidence):
+        with columns[i % 5]:
+            image = _image_data_uri(exhibit["crop_path"])
+            picture = f'<img src="{image}" alt="Exhibit {i + 1}">' if image else ""
+            st.markdown(f'<div class="qc-ex">{picture}<span class="qc-num">{i + 1}</span></div>',
+                        unsafe_allow_html=True)
+            selected = current.get("msg_idx") == msg_idx and current.get("number") == i + 1
+            st.button(
+                _short_time(exhibit["seconds"]),
+                key=f"seek_{session_id}_{msg_idx}_{i}",
+                help=f"Play from {exhibit['timestamp']}",
+                type="primary" if selected else "secondary",
+                use_container_width=True,
+                on_click=_select_exhibit, args=(msg_idx, i + 1, exhibit),
+            )
+            facts = [exhibit["label"], exhibit["colour"], exhibit["cell"]]
+            st.markdown('<div class="qc-ex-text">' + "<br>".join(html.escape(f) for f in facts if f) + "</div>",
+                        unsafe_allow_html=True)
+
+
+def _seek_video_exactly(seconds: float, click_no: int) -> None:
+    """st.video can only start at a whole second (17.292 becomes 17), so the
+    player showed a slightly earlier moment than the exhibit. This small
+    script moves the player next to it to the exact time.
+
+    For 10 seconds it also corrects the player if Streamlit puts it back on
+    the whole second while the file is still loading. If the script cannot
+    run, the video still opens at the whole second.
+    click_no makes the script run again when the same exhibit is clicked."""
+    # +0.01 s: the saved time is rounded to 1 ms, which can fall just before
+    # the frame. This is less than one frame, so it never skips a frame.
+    components.html(f"""<script>
+        // click {click_no}
+        const exact = {seconds + 0.01:.3f}, whole = {int(seconds)};
+        function player() {{              // the nearest video above this script
+            let box = window.frameElement;
+            while (box && !box.querySelector("video")) box = box.parentElement;
+            return box && box.querySelector("video");
+        }}
+        let first = true, tries = 0;
+        const timer = setInterval(() => {{
+            const video = player();
+            if (video && (first || video.currentTime === whole)) {{
+                video.currentTime = exact;
+                first = false;
+            }}
+            if (++tries >= 100) clearInterval(timer);
+        }}, 100);
+    </script>""", height=0)
+
+
+def _render_selected_exhibit() -> None:
+    """Right side of the query page: the frame of the chosen exhibit with
+    the 3x3 position grid, and its facts."""
+    exhibit = st.session_state.get("_exhibit")
+    if not exhibit:
+        st.caption("Choose an exhibit to see its frame and play the video from there.")
+        return
+
+    title, switch = st.columns(2)
+    title.markdown(f'<span class="qc-num">{exhibit["number"]}</span>&nbsp; <b>Exhibit {exhibit["number"]}</b>',
+                   unsafe_allow_html=True)
+    show_grid = switch.toggle("Grid", value=True, key="_show_grid")
+
+    frame = None
+    if exhibit["frame_path"]:
+        frame = exhibit_frame(exhibit["frame_path"], exhibit["bbox"], exhibit["cell"], show_grid)
+    if frame is None:
+        st.caption("The saved frame of this exhibit is missing.")
+    else:
+        st.image(frame, use_column_width=True)
+
+    facts = [("Time", exhibit["timestamp"]), ("Object", exhibit["label"]),
+             ("Colour", exhibit["colour"]), ("Position", exhibit["cell"])]
+    st.markdown('<div class="qc-facts">' + "".join(
+        f"<div><span>{name}</span><br><b>{html.escape(value)}</b></div>" for name, value in facts if value
+    ) + "</div>", unsafe_allow_html=True)
 
 
 @st.fragment
@@ -430,7 +573,7 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
     """PB-19. A fragment: a timestamp click or a new question re-runs ONLY
     this panel, not the whole page (sidebar, other tabs). The chat sits in a
     fixed-height scrolling box, so the video player next to it never moves."""
-    # Side-by-side layout: Left = Chat & Clickable Timestamps | Right = Evidence Video Player
+    # Left = chat with the exhibits of each answer | Right = chosen exhibit and video player
     col_chat, col_video = st.columns([1.35, 1], gap="large")
 
     with col_chat:
@@ -438,36 +581,17 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
         for msg_idx, msg in enumerate(st.session_state.get("chat_display", [])):
             with chat_box.chat_message(msg["role"]):
                 st.write(msg["content"])
-                timestamps = msg.get("timestamps") or []
-                details = msg.get("details") or []
-                if timestamps:
-                    st.caption("🎯 Click a timestamp to jump to that moment in the video:")
-                    btn_cols = st.columns(min(len(timestamps), 4))
-                    for t_idx, ts in enumerate(timestamps):
-                        with btn_cols[t_idx % len(btn_cols)]:
-                            if st.button(
-                                f"▶ {ts}",
-                                key=f"seek_{session_id}_{msg_idx}_{t_idx}_{ts}",
-                                use_container_width=True,
-                            ):
-                                st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(ts)
-                                st.session_state["_query_video_seek_label"] = ts
-                            # Label and position (colour only if asked) straight
-                            # from SQLite, so every timestamp is described even
-                            # if the LLM's answer text leaves it out.
-                            if t_idx < len(details):
-                                st.caption(details[t_idx])
+                if msg.get("evidence"):
+                    _render_exhibits(session_id, msg_idx, msg["evidence"])
 
     with col_video:
-        st.markdown("##### 🎬 Evidence Video Player")
+        _render_selected_exhibit()
         video_path = _resolve_session_video(ctrl, session_id)
-        seek_sec = st.session_state.get("_query_video_seek_sec", 0)
-        seek_label = st.session_state.get("_query_video_seek_label")
-
         if video_path:
-            if seek_label:
-                st.info(f"⏱ Jumped to timestamp **{seek_label}** ({seek_sec}s)")
-            st.video(video_path, start_time=seek_sec)
+            st.video(video_path, start_time=st.session_state.get("_query_video_seek_sec", 0))
+            exhibit = st.session_state.get("_exhibit")
+            if exhibit:
+                _seek_video_exactly(exhibit["seconds"], st.session_state.get("_seek_count", 0))
         else:
             st.caption("No playable video found for this session.")
 
@@ -504,14 +628,12 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
 
         if result.success:
             st.session_state.chat_display.append(
-                {"role": "assistant", "content": result.answer, "timestamps": result.timestamps,
-                 "details": result.details}
+                {"role": "assistant", "content": result.answer, "evidence": result.evidence}
             )
-            if result.timestamps:
-                st.session_state["_query_video_seek_sec"] = _timestamp_to_seconds(result.timestamps[0])
-                st.session_state["_query_video_seek_label"] = result.timestamps[0]
+            if result.evidence:  # open the first exhibit of the new answer
+                _select_exhibit(len(st.session_state.chat_display) - 1, 1, result.evidence[0])
         else:
-            st.session_state.chat_display.append({"role": "assistant", "content": f"⚠️ {result.message}"})
+            st.session_state.chat_display.append({"role": "assistant", "content": result.message})
         # Full rerun (not only this fragment): the new chat log must also
         # appear in the Chat History and Export PDF tabs, which are built
         # only when the whole page runs.
@@ -519,7 +641,7 @@ def _query_panel(ctrl: QueryCamController, session_id: str) -> None:
 
 
 def render_history_tab(ctrl: QueryCamController) -> None:
-    st.subheader("🕘 Chat History")
+    st.subheader("Chat History")
 
     if not st.session_state.get("active_session_id"):
         st.info("No active session yet.")
@@ -538,7 +660,7 @@ def render_history_tab(ctrl: QueryCamController) -> None:
 
     col1, col2 = st.columns(2)
     with col1:
-        if st.button("🗑️ Clear history for this session"):
+        if st.button("Clear history for this session"):
             st.session_state["_confirm_clear"] = True
     with col2:
         if st.session_state.get("_confirm_clear"):
@@ -546,6 +668,7 @@ def render_history_tab(ctrl: QueryCamController) -> None:
                 ok = ctrl.clear_chat_history(session_id, st.session_state.user_id)
                 st.session_state["_confirm_clear"] = False
                 if ok:
+                    st.session_state["_exhibit"] = None
                     st.session_state["_chat_loaded_for"] = None  # query tab reloads the (now empty) chat
                     st.success("All chat logs for this session were deleted.")
                     st.rerun()
@@ -554,7 +677,7 @@ def render_history_tab(ctrl: QueryCamController) -> None:
 
 
 def render_export_tab(ctrl: QueryCamController) -> None:
-    st.subheader("📄 Export PDF Report")
+    st.subheader("Export PDF Report")
 
     if not st.session_state.get("active_session_id"):
         st.info("No active session yet.")
@@ -602,7 +725,7 @@ def render_export_tab(ctrl: QueryCamController) -> None:
 
 
 def render_audit_logs(ctrl: QueryCamController) -> None:
-    st.subheader("🛡️ System Audit Logs")
+    st.subheader("System Audit Logs")
     logs = ctrl.get_system_logs(st.session_state.user_id)
 
     action_types = sorted({log.action_type for log in logs}) or ["(none yet)"]
@@ -630,6 +753,7 @@ def main() -> None:
         return
 
     with st.sidebar:
+        st.markdown(f'<div class="qc-brand"><img src="{LOGO_URI}" alt="">QueryCam</div>', unsafe_allow_html=True)
         st.markdown(f"**Signed in as:** {st.session_state.username}")
         render_session_picker(ctrl)
         render_system_status_sidebar(ctrl)
@@ -646,7 +770,7 @@ def main() -> None:
                 "_active_preview_path",
                 "_session_preview_path",
                 "_query_video_seek_sec",
-                "_query_video_seek_label",
+                "_exhibit",
             ):
                 st.session_state.pop(key, None)
             st.rerun()
