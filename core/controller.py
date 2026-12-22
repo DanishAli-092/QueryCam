@@ -26,7 +26,8 @@ import cv2
 
 import config
 from core.export.pdf_exporter import EvidenceFrame, PDFExporter
-from core.ingestion.attributes import dominant_colour, grid_cell, parse_query_attributes
+from core.ingestion.attributes import (colour_text, dominant_colour, grid_cell,
+                                       is_black_and_white, parse_query_attributes)
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
 from core.models.blip_captioner import BLIPCaptioner
 from core.models.qwen_llm import QwenLLMEngine
@@ -283,6 +284,7 @@ class QueryCamController:
                 self.store.update_frame_image_path(frame.frame_id, str(annotated_path))
 
                 frame_h, frame_w = frame_array.shape[:2]
+                no_colour = is_black_and_white(frame_array)  # IR / night camera
                 # Step 1: same object as in the previous keyframe? Then reuse
                 # its caption instead of running BLIP again (the slow GPU step).
                 unmatched_previous = list(previous_objects)
@@ -310,13 +312,15 @@ class QueryCamController:
                 new_captions += len(new_indices)
                 reused_captions += len(boxes) - len(new_indices)
 
-                # Step 3: save new objects, and unchanged (static) objects only
-                # once per resave_sec, each with its own timestamp.
+                # Step 3: save new objects and every person; other unchanged
+                # (static) objects only once per resave_sec. People are never
+                # skipped, so each keyframe lists everyone who is in it.
                 t_save = time.perf_counter()
                 current_objects: list[tuple] = []
                 for box, crop_arr, caption, saved_at in zip(boxes, crops, captions, last_saved):
                     now = frame.timestamp_sec
-                    if saved_at is not None and resave_sec > 0 and now - saved_at < resave_sec:
+                    if (box.label != "person" and saved_at is not None
+                            and resave_sec > 0 and now - saved_at < resave_sec):
                         # Same object, did not move, saved recently: keep
                         # tracking it, but do not save it again yet.
                         current_objects.append((box, caption, saved_at))
@@ -329,7 +333,8 @@ class QueryCamController:
                     cv2.imwrite(str(crop_path), crop_arr)
 
                     # PB-17: colour (HSV) and 3x3 grid position of this object.
-                    colour = dominant_colour(crop_arr)
+                    # A black & white frame has no real colours to read.
+                    colour = "unknown" if no_colour else dominant_colour(crop_arr, box.label)
                     grid_row, grid_col = grid_cell(box, frame_w, frame_h)
                     cell = f"{grid_row}-{grid_col}"
 
@@ -368,7 +373,7 @@ class QueryCamController:
         # A static object is still saved once per static_object_resave_sec with
         # its own timestamp, so "how long was the car there?" still works.
         report(f"BLIP captions: {new_captions} new, {reused_captions} reused (same object, did not move)")
-        report(f"Static objects: {skipped_static} not re-saved (unchanged, saved at most once per "
+        report(f"Static objects: {skipped_static} not re-saved (unchanged non-person objects, saved at most once per "
                f"{resave_sec:g}s), {object_count} saved")
         return keyframe_count, object_count
 
@@ -557,7 +562,7 @@ class QueryCamController:
             seen.add(ts)
             parts = [row["yolo_label"]]
             if show_colour and row.get("dominant_colour"):
-                parts.append(row["dominant_colour"])
+                parts.append(colour_text(row["dominant_colour"]))
             if row.get("grid_cell"):
                 parts.append(row["grid_cell"])
             evidence.append((ts, " · ".join(parts)))
