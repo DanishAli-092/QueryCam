@@ -26,7 +26,7 @@ import cv2
 
 import config
 from core.export.pdf_exporter import EvidenceFrame, PDFExporter
-from core.ingestion.attributes import dominant_colour, grid_cell
+from core.ingestion.attributes import dominant_colour, grid_cell, parse_query_attributes
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
 from core.models.blip_captioner import BLIPCaptioner
 from core.models.qwen_llm import QwenLLMEngine
@@ -55,11 +55,14 @@ class IngestionResult:
 
 class QueryResult:
     def __init__(self, success: bool, message: str, answer: str = "",
-                 timestamps: list[str] | None = None) -> None:
+                 timestamps: list[str] | None = None, details: list[str] | None = None) -> None:
         self.success = success
         self.message = message
         self.answer = answer
         self.timestamps = timestamps or []
+        # One short line per timestamp, e.g. "person · middle-left", shown
+        # under each timestamp button (same order as timestamps).
+        self.details = details or []
 
 
 class QueryCamController:
@@ -231,10 +234,13 @@ class QueryCamController:
         object_count = 0
         new_captions = 0
         reused_captions = 0
+        skipped_static = 0
         total_keyframes = sum(1 for f in frames if f.is_keyframe)
-        # (box, caption) pairs of the previous keyframe that had detections,
-        # used to reuse captions of objects that did not move.
+        # (box, caption, last_saved_sec) of the previous keyframe that had
+        # detections: used to reuse captions of objects that did not move,
+        # and to save such objects only once per static_object_resave_sec.
         previous_objects: list[tuple] = []
+        resave_sec = config.PIPELINE.static_object_resave_sec
 
         sentinel = self.orchestrator.vram_sentinel
         seen_alerts = sentinel.alert_count
@@ -281,13 +287,16 @@ class QueryCamController:
                 # its caption instead of running BLIP again (the slow GPU step).
                 unmatched_previous = list(previous_objects)
                 captions: list[str | None] = []
+                last_saved: list[float | None] = []  # when the matched object was last saved
                 for box in boxes:
                     match = self._find_same_object(box, unmatched_previous)
                     if match is not None:
                         unmatched_previous.remove(match)
                         captions.append(match[1])
+                        last_saved.append(match[2])
                     else:
                         captions.append(None)  # needs a new caption
+                        last_saved.append(None)
 
                 # Step 2: caption all NEW objects of this frame together, in
                 # one batched BLIP call instead of one call per object.
@@ -301,11 +310,19 @@ class QueryCamController:
                 new_captions += len(new_indices)
                 reused_captions += len(boxes) - len(new_indices)
 
-                # Step 3: save every object (reused or new) with its own timestamp.
+                # Step 3: save new objects, and unchanged (static) objects only
+                # once per resave_sec, each with its own timestamp.
                 t_save = time.perf_counter()
                 current_objects: list[tuple] = []
-                for box, crop_arr, caption in zip(boxes, crops, captions):
-                    current_objects.append((box, caption))
+                for box, crop_arr, caption, saved_at in zip(boxes, crops, captions, last_saved):
+                    now = frame.timestamp_sec
+                    if saved_at is not None and resave_sec > 0 and now - saved_at < resave_sec:
+                        # Same object, did not move, saved recently: keep
+                        # tracking it, but do not save it again yet.
+                        current_objects.append((box, caption, saved_at))
+                        skipped_static += 1
+                        continue
+                    current_objects.append((box, caption, now))
 
                     object_id = str(uuid.uuid4())
                     crop_path = crop_dir / f"{object_id}.jpg"
@@ -348,14 +365,16 @@ class QueryCamController:
             report("Unloading BLIP, releasing VRAM...")
             self.blip.unload_memory()
 
-        # Every object is still saved with its own timestamp (so "how long was
-        # the car there?" still works); only the BLIP call is skipped.
+        # A static object is still saved once per static_object_resave_sec with
+        # its own timestamp, so "how long was the car there?" still works.
         report(f"BLIP captions: {new_captions} new, {reused_captions} reused (same object, did not move)")
+        report(f"Static objects: {skipped_static} not re-saved (unchanged, saved at most once per "
+               f"{resave_sec:g}s), {object_count} saved")
         return keyframe_count, object_count
 
     @staticmethod
     def _find_same_object(box, previous_objects: list[tuple]):
-        """Returns the (box, caption) pair from the previous keyframe with the
+        """Returns the (box, caption, last_saved_sec) entry from the previous keyframe with the
         same label and the highest overlap (IoU) with `box`, if that overlap
         is at least config.PIPELINE.caption_reuse_iou. Otherwise None."""
         best, best_iou = None, config.PIPELINE.caption_reuse_iou
@@ -485,7 +504,9 @@ class QueryCamController:
                             answer_text=result.answer_text, retrieved_context_ids=result.context_object_ids)
         self.store.persist_chat_log(record)
         self.store.log_system_event(user_id, "QUERY", f"session={session_id}: {query_text!r}")
-        return QueryResult(True, "OK", answer=result.answer_text, timestamps=result.timestamps)
+        evidence = self.get_evidence_details(result.context_object_ids, query_text)
+        return QueryResult(True, "OK", answer=result.answer_text,
+                           timestamps=[ts for ts, _ in evidence], details=[d for _, d in evidence])
 
     def update_ui_display(self, result: str) -> None:
         logger.debug("update_ui_display: %s", result)
@@ -508,15 +529,39 @@ class QueryCamController:
     def get_record_timestamps(self, record: ChatRecord) -> list[str]:
         """Video timestamps (HH:MM:SS.mmm) behind one saved answer, sorted and
         de-duplicated. Rebuilt from SQLite, so old answers get them too."""
-        if not record.retrieved_context_ids:
+        return [ts for ts, _ in self.get_evidence_details(record.retrieved_context_ids, record.query_text)]
+
+    def get_record_details(self, record: ChatRecord) -> list[str]:
+        """The detail line of each timestamp of one saved answer (same order
+        as get_record_timestamps), for the chat history view."""
+        return [d for _, d in self.get_evidence_details(record.retrieved_context_ids, record.query_text)]
+
+    def get_evidence_details(self, object_ids: list[str] | None, query_text: str) -> list[tuple[str, str]]:
+        """(timestamp, detail line) for each answer object, sorted by time,
+        one per timestamp. Read straight from SQLite, so it is always complete
+        and correct even when the LLM's text leaves something out.
+
+        detail line: "person · middle-left". The colour is added only when the
+        question itself names a colour ("person · black · middle-left"),
+        because colour detection is less reliable than label and position.
+        """
+        if not object_ids:
             return []
-        rows = self.store.fetch_timestamps(record.retrieved_context_ids)
-        seen: list[str] = []
-        for row in rows:  # already sorted by timestamp_sec in SQL
+        show_colour = "colour" in parse_query_attributes(query_text or "")
+        evidence: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for row in self.store.fetch_timestamps(object_ids):  # sorted by timestamp_sec in SQL
             ts = RAGEngine._format_timestamp(row["timestamp_sec"])
-            if ts not in seen:
-                seen.append(ts)
-        return seen
+            if ts in seen:
+                continue
+            seen.add(ts)
+            parts = [row["yolo_label"]]
+            if show_colour and row.get("dominant_colour"):
+                parts.append(row["dominant_colour"])
+            if row.get("grid_cell"):
+                parts.append(row["grid_cell"])
+            evidence.append((ts, " · ".join(parts)))
+        return evidence
 
     def export_pdf(self, session_id: str, user_id: int, log_ids: list[int],
                    include_evidence_frames: bool = True, username: str | None = None) -> str:
