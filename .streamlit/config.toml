@@ -6,3 +6,12 @@ maxMessageSize = 500
 [browser]
 # No usage statistics sent to Streamlit (offline requirement, TC-15)
 gatherUsageStats = false
+
+# Neutral gray, so the colours in the footage look right to the eye.
+# Yellow is used only for exhibits and the main action.
+[theme]
+base = "dark"
+primaryColor = "#f4c430"
+backgroundColor = "#2b2d2f"
+secondaryBackgroundColor = "#1f2122"
+textColor = "#eeeeec"
