@@ -3,9 +3,9 @@ core/ingestion/attributes.py
 ==============================
 PB-17 / US-13: colour and screen position of each detected object.
 
-Two small, pure OpenCV/NumPy functions (CPU only, no model):
+Small, pure OpenCV/NumPy functions (CPU only, no model):
 
-    dominant_colour(crop)          -> "red", "blue", "black", ...
+    dominant_colour(crop, label)   -> "red", "blue", "black", ...
     grid_cell(box, frame_w, frame_h) -> ("top", "left")  (3x3 grid)
 
 They are stored as metadata next to the BLIP caption, so a query such as
@@ -25,38 +25,76 @@ GRID_ROWS = ("top", "middle", "bottom")
 GRID_COLS = ("left", "center", "right")
 
 
-def dominant_colour(crop_bgr: np.ndarray) -> str:
-    """Most common colour name in the centre of the object crop.
+# Colour limits, chosen on 64 hand-labelled crops from 24 different videos.
+MIN_CHROMA = 40           # below this a pixel only has a faint tint, not a real colour
+MIN_COLOUR_SHARE = 0.40   # this share of real-colour pixels makes the object coloured
+BLACK_BELOW = 90          # median brightness (0-255) of an object without colour
+WHITE_FROM = 160
+BW_FRAME_CHROMA = 12      # a frame with less colour than this is black & white (IR/night)
 
-    Only the central part of the crop is used, because the edges of a
-    bounding box are mostly background (road, wall, floor).
+# OpenCV hue runs 0-179. Red is at both ends.
+_HUE_RANGES = [("red", 0, 8), ("orange", 8, 20), ("yellow", 20, 33),
+               ("green", 33, 85), ("blue", 85, 130), ("purple", 130, 165),
+               ("red", 165, 180)]
+
+
+def _chroma(hsv: np.ndarray) -> np.ndarray:
+    """How strong the colour of each pixel is (0-255). Saturation alone is
+    misleading: a nearly black pixel can have a high saturation."""
+    return hsv[..., 1].astype(float) * hsv[..., 2] / 255
+
+
+def is_black_and_white(frame_bgr: np.ndarray) -> bool:
+    """True for a frame without colour (IR / night camera)."""
+    small = cv2.resize(frame_bgr, (160, 90), interpolation=cv2.INTER_AREA)
+    chroma = _chroma(cv2.cvtColor(small, cv2.COLOR_BGR2HSV))
+    return bool(np.percentile(chroma, 90) < BW_FRAME_CHROMA)
+
+
+def _colour_region(crop: np.ndarray, label: str) -> np.ndarray:
+    """The part of the crop that shows the object's own colour.
+
+    Standing person: only the shirt (18-48% of the height), without head,
+    trousers and background. Anything else, also a person who is lying or
+    bending: the centre, because box edges are mostly background.
+    """
+    h, w = crop.shape[:2]
+    if label == "person" and h > 1.2 * w:
+        top, bottom = int(0.18 * h), int(0.48 * h)
+    else:
+        top, bottom = h // 4, h - h // 4
+    return crop[top:max(top + 1, bottom), w // 4: w - w // 4]
+
+
+def dominant_colour(crop_bgr: np.ndarray, label: str = "") -> str:
+    """Colour name of one detected object, or "unknown" for a tiny crop.
+
+    1. Enough pixels with a real colour -> the most common hue name.
+    2. Otherwise the object is black, gray or white, by median brightness.
     """
     h, w = crop_bgr.shape[:2]
     if h < 4 or w < 4:
         return "unknown"
-    centre = crop_bgr[h // 4: h - h // 4, w // 4: w - w // 4]
-    hsv = cv2.cvtColor(centre, cv2.COLOR_BGR2HSV)
-    hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]   # OpenCV: H 0-179, S/V 0-255
+    hsv = cv2.cvtColor(_colour_region(crop_bgr, label), cv2.COLOR_BGR2HSV)
+    hue, val = hsv[..., 0], hsv[..., 2]
+    colourful = _chroma(hsv) >= MIN_CHROMA
 
-    # One label per pixel. Dark pixels are black, pale ones white/gray,
-    # everything else is named by its hue.
-    labels = np.full(hue.shape, "", dtype=object)
-    dark = val < 50
-    pale = (sat < 40) & ~dark
-    colourful = ~dark & ~pale
+    if colourful.mean() >= MIN_COLOUR_SHARE:
+        counts: dict[str, int] = {}
+        for name, low, high in _HUE_RANGES:
+            in_range = colourful & (hue >= low) & (hue < high)
+            counts[name] = counts.get(name, 0) + int(in_range.sum())
+        return max(counts, key=counts.get)
 
-    labels[dark] = "black"
-    labels[pale & (val >= 190)] = "white"
-    labels[pale & (val < 190)] = "gray"
+    brightness = np.median(val[~colourful])
+    if brightness < BLACK_BELOW:
+        return "black"
+    return "white" if brightness >= WHITE_FROM else "gray"
 
-    hue_ranges = [("red", 0, 8), ("orange", 8, 20), ("yellow", 20, 33),
-                  ("green", 33, 85), ("blue", 85, 130), ("purple", 130, 165),
-                  ("red", 165, 180)]
-    for name, low, high in hue_ranges:
-        labels[colourful & (hue >= low) & (hue < high)] = name
 
-    names, counts = np.unique(labels, return_counts=True)
-    return str(names[np.argmax(counts)])
+def colour_text(colour: str) -> str:
+    """Colour as shown to the user: "red", or "colour unknown"."""
+    return "colour unknown" if colour == "unknown" else colour
 
 
 def grid_cell(box: BoundingBox, frame_w: int, frame_h: int) -> tuple[str, str]:
