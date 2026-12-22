@@ -100,6 +100,7 @@ class PipelineConfig:
     # IoU >= caption_reuse_iou) is saved again only after this many seconds,
     # not in every keyframe. A safe or a parked car then fills the index once
     # per 30 s instead of once per second. 0 = save in every keyframe.
+    # People are not affected: a person is saved in every keyframe.
     static_object_resave_sec: float = 30.0
     # BLIP captions this many crops in one GPU call. Lower it (e.g. 4) if the
     # VRAM Sentinel warns during ingestion.
@@ -126,6 +127,11 @@ class PipelineConfig:
     
     embedding_dimension: int = 384
     rag_top_k: int = 5
+    # The search first takes this many matches, then keeps the rag_top_k best
+    # ones that are at least rag_min_gap_sec apart. Otherwise one person who
+    # stays in view for a few seconds would fill the whole answer.
+    rag_candidates: int = 50
+    rag_min_gap_sec: float = 5.0
     # ChromaDB cosine distance = 1 - similarity (0 = same meaning). Hits
     # farther than this are treated as "not in the video" (TC-08).
     # Tune on real footage if good matches get dropped.
