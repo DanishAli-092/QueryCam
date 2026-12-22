@@ -56,14 +56,11 @@ class IngestionResult:
 
 class QueryResult:
     def __init__(self, success: bool, message: str, answer: str = "",
-                 timestamps: list[str] | None = None, details: list[str] | None = None) -> None:
+                 evidence: list[dict] | None = None) -> None:
         self.success = success
         self.message = message
         self.answer = answer
-        self.timestamps = timestamps or []
-        # One short line per timestamp, e.g. "person · middle-left", shown
-        # under each timestamp button (same order as timestamps).
-        self.details = details or []
+        self.evidence = evidence or []  # exhibits, see get_evidence()
 
 
 class QueryCamController:
@@ -503,15 +500,14 @@ class QueryCamController:
             answer = "No relevant timestamps found. Try different keywords."
             record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text, answer_text=answer)
             self.store.persist_chat_log(record)
-            return QueryResult(True, "No matches.", answer=answer, timestamps=[])
+            return QueryResult(True, "No matches.", answer=answer)
 
         record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text,
                             answer_text=result.answer_text, retrieved_context_ids=result.context_object_ids)
         self.store.persist_chat_log(record)
         self.store.log_system_event(user_id, "QUERY", f"session={session_id}: {query_text!r}")
-        evidence = self.get_evidence_details(result.context_object_ids, query_text)
         return QueryResult(True, "OK", answer=result.answer_text,
-                           timestamps=[ts for ts, _ in evidence], details=[d for _, d in evidence])
+                           evidence=self.get_evidence(result.context_object_ids, query_text))
 
     def update_ui_display(self, result: str) -> None:
         logger.debug("update_ui_display: %s", result)
@@ -534,38 +530,37 @@ class QueryCamController:
     def get_record_timestamps(self, record: ChatRecord) -> list[str]:
         """Video timestamps (HH:MM:SS.mmm) behind one saved answer, sorted and
         de-duplicated. Rebuilt from SQLite, so old answers get them too."""
-        return [ts for ts, _ in self.get_evidence_details(record.retrieved_context_ids, record.query_text)]
+        return [e["timestamp"] for e in self.get_evidence(record.retrieved_context_ids, record.query_text)]
 
-    def get_record_details(self, record: ChatRecord) -> list[str]:
-        """The detail line of each timestamp of one saved answer (same order
-        as get_record_timestamps), for the chat history view."""
-        return [d for _, d in self.get_evidence_details(record.retrieved_context_ids, record.query_text)]
+    def get_evidence(self, object_ids: list[str] | None, query_text: str) -> list[dict]:
+        """The exhibits of one answer, sorted by time, one per timestamp: time,
+        label, position and pictures. Read straight from SQLite, so it is always
+        complete and correct even when the LLM's text leaves something out.
 
-    def get_evidence_details(self, object_ids: list[str] | None, query_text: str) -> list[tuple[str, str]]:
-        """(timestamp, detail line) for each answer object, sorted by time,
-        one per timestamp. Read straight from SQLite, so it is always complete
-        and correct even when the LLM's text leaves something out.
-
-        detail line: "person · middle-left". The colour is added only when the
-        question itself names a colour ("person · black · middle-left"),
+        "colour" is filled only when the question itself names a colour,
         because colour detection is less reliable than label and position.
         """
         if not object_ids:
             return []
         show_colour = "colour" in parse_query_attributes(query_text or "")
-        evidence: list[tuple[str, str]] = []
+        evidence: list[dict] = []
         seen: set[str] = set()
         for row in self.store.fetch_timestamps(object_ids):  # sorted by timestamp_sec in SQL
             ts = RAGEngine._format_timestamp(row["timestamp_sec"])
             if ts in seen:
                 continue
             seen.add(ts)
-            parts = [row["yolo_label"]]
-            if show_colour and row.get("dominant_colour"):
-                parts.append(colour_text(row["dominant_colour"]))
-            if row.get("grid_cell"):
-                parts.append(row["grid_cell"])
-            evidence.append((ts, " · ".join(parts)))
+            colour = row.get("dominant_colour") if show_colour else None
+            evidence.append({
+                "timestamp": ts,
+                "seconds": row["timestamp_sec"],
+                "label": row["yolo_label"],
+                "colour": colour_text(colour) if colour else None,
+                "cell": row.get("grid_cell"),
+                "bbox": (row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"]),
+                "crop_path": row["crop_image_path"],
+                "frame_path": row["frame_image_path"],
+            })
         return evidence
 
     def export_pdf(self, session_id: str, user_id: int, log_ids: list[int],
