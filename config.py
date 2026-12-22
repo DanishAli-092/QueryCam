@@ -67,6 +67,24 @@ class PipelineConfig:
     motion_diff_threshold: float = 5.0
     motion_pixel_diff_threshold: int = 25
     motion_area_ratio: float = 0.04   #0.03 discard 75% frames
+    # Motion method. True: OpenCV MOG2 background subtraction + blob check
+    # (each pixel learns its own normal look and noise, so small/far people
+    # and darker scenes are caught, while scattered noise is ignored).
+    # False: the old fixed frame difference (pixel diff + motion_area_ratio).
+    motion_use_mog2: bool = True
+    # How many sampled frames MOG2 remembers as "background" (500 at 5 FPS
+    # = 100 s). Someone who stops moving fades into the background after a while.
+    mog2_history: int = 500
+    # How different a pixel must be from its learned background to count as
+    # foreground (OpenCV default 16; higher = less sensitive).
+    mog2_var_threshold: float = 16.0
+    # A sample counts as motion when its largest connected moving region
+    # (blob) covers at least this fraction of the frame (0.002 = 0.2%,
+    # about a small, far person at 640 px width).
+    motion_min_blob_ratio: float = 0.002
+    # First seconds of a video: MOG2 is still learning the background, so no
+    # keyframes are taken (avoids false motion at the start).
+    motion_warmup_sec: float = 1.0
     # At most one keyframe per this many seconds, even if every sampled frame
     # has motion (busy scene). Without it a crowded video keeps 5 keyframes per
     # second, and every object in each one gets a slow BLIP caption.
@@ -78,6 +96,11 @@ class PipelineConfig:
     # keyframe and they overlap at least this much (IoU, 0..1), it is treated
     # as the same object that did not move, and its BLIP caption is reused.
     caption_reuse_iou: float = 0.5
+    # An object that matches the previous keyframe (did not move: same label,
+    # IoU >= caption_reuse_iou) is saved again only after this many seconds,
+    # not in every keyframe. A safe or a parked car then fills the index once
+    # per 30 s instead of once per second. 0 = save in every keyframe.
+    static_object_resave_sec: float = 30.0
     # BLIP captions this many crops in one GPU call. Lower it (e.g. 4) if the
     # VRAM Sentinel warns during ingestion.
     blip_batch_size: int = 8
