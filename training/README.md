@@ -12,8 +12,8 @@ Run order: 01, 02, the first part of 03 (dataset), 04 (training), then the later
 | `notebooks/02_cctv_frames.ipynb` | Extracts frames from our CCTV clips, makes first-guess boxes, adds the helmet and MIO-TCD traffic data and the guns set, then audits and zips the merged dataset. |
 | `notebooks/03_knife_experiment.ipynb` | Adds COCO knife images to the merged set (experiment). Its later cells run after notebook 04: they load best.pt from the training run folder, export the ONNX model and run the per-set evaluation that wrote `eval_modelA.csv`. |
 | `notebooks/04_train_yolo11n.ipynb` | Unzips the merged set, writes the dataset yaml files, fine-tunes YOLO11n and scores `best.pt` per class. |
-| `notebooks/05_modelb_sources.ipynb` | 05 Model B: download FiDaSS, Monash Guns, Roboflow weapon set; keep small-box CCTV subsets. |
-| `notebooks/06_modelb_build.ipynb` | 06 Model B: build YOLO dataset (FiDaSS, Seville, Monash train-only) with YOLO11x pseudo-labels for unlabelled classes. |
+| `notebooks/05_modelb_sources.ipynb` | Model B: downloads FiDaSS, Monash Guns and the Roboflow weapon set, and keeps the small-box CCTV subsets. |
+| `notebooks/06_modelb_build.ipynb` | Model B: builds the YOLO dataset (FiDaSS, Seville, Monash for training only) and adds YOLO11x pseudo-labels for unlabelled classes. |
 
 ## Training setup (Model A)
 
