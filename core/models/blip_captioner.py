@@ -161,7 +161,10 @@ class BLIPCaptioner(GPU_Model):
                 }
 
             with torch.no_grad():
-                output_ids = self._model.generate(**inputs, max_new_tokens=self.max_new_tokens)
+                # On blurry crops BLIP can loop ("a red scr scr scr ..."), so the
+                # same pair of words may not appear twice in one caption.
+                output_ids = self._model.generate(**inputs, max_new_tokens=self.max_new_tokens,
+                                                  no_repeat_ngram_size=2)
             texts = self.processor.batch_decode(output_ids, skip_special_tokens=True)
             captions.extend(t.strip() for t in texts)
         return captions
