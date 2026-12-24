@@ -45,6 +45,8 @@ from dto.entities import ChatRecord, DetectedObject, VideoSession
 logger = logging.getLogger("querycam.controller")
 
 BLACK_AND_WHITE_NOTE = "This video is black and white, so colours cannot be confirmed."
+COLOUR_NOT_FOUND_NOTE = ("No {colour} object matching this question was found. "
+                         "These are the closest matches, so check the pictures.")
 
 
 class IngestionResult:
@@ -506,7 +508,9 @@ class QueryCamController:
             self.store.persist_chat_log(record)
             return QueryResult(True, "No matches.", answer=answer)
 
-        answer = self._with_colour_note(session_id, query_text, result.answer_text)
+        answer = self._with_all_timestamps(result.answer_text, result.timestamps)
+        answer = self._with_colour_note(session_id, query_text, answer,
+                                        result.missing_colour)
         record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text,
                             answer_text=answer, retrieved_context_ids=result.context_object_ids)
         self.store.persist_chat_log(record)
@@ -514,12 +518,26 @@ class QueryCamController:
         return QueryResult(True, "OK", answer=answer,
                            evidence=self.get_evidence(result.context_object_ids, query_text))
 
-    def _with_colour_note(self, session_id: str, query_text: str, answer: str) -> str:
+    @staticmethod
+    def _with_all_timestamps(answer: str, timestamps: list[str]) -> str:
+        """Qwen often names only some of the exhibits. The times it left out are
+        added below its answer, so the text always agrees with the pictures."""
+        left_out = [t for t in timestamps if t not in answer]
+        if not left_out:
+            return answer
+        title = "Matches" if len(left_out) == len(timestamps) else "Other matches"
+        return f"{answer}\n\n{title}: {', '.join(left_out)}"
+
+    def _with_colour_note(self, session_id: str, query_text: str, answer: str,
+                          missing_colour: str | None = None) -> str:
         """Puts a warning above the answer when the question asks for a colour
-        but the video is black & white. It is written by the app, not by Qwen,
-        so it is always there and is also saved in the history and the PDF."""
+        but the video is black & white, or nothing with that colour was found
+        and the closest matches are shown instead. It is written by the app, not
+        by Qwen, so it is always there and is also saved in the history and the PDF."""
         if mentions_colour(query_text) and self.store.is_black_and_white_video(session_id):
             return f"{BLACK_AND_WHITE_NOTE}\n\n{answer}"
+        if missing_colour:
+            return f"{COLOUR_NOT_FOUND_NOTE.format(colour=missing_colour)}\n\n{answer}"
         return answer
 
     def update_ui_display(self, result: str) -> None:
