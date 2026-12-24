@@ -56,7 +56,12 @@ class ChromaDBVectorStore:
         self.metric = metric
         self._client = chromadb.PersistentClient(
             path=index_path,
-            settings=Settings(anonymized_telemetry=False, allow_reset=False),
+            settings=Settings(
+                anonymized_telemetry=False,
+                allow_reset=False,
+                # Use our empty class instead of ChromaDB's reporting (TC-15).
+                chroma_product_telemetry_impl="core.rag.no_telemetry.NoTelemetry",
+            ),
         )
         self._collection = self._client.get_or_create_collection(
             name=collection_name,
