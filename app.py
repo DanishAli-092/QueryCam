@@ -298,10 +298,7 @@ def render_login(ctrl: QueryCamController) -> None:
                     ctrl.update_ui_display("login_success")
                     st.rerun()
                 else:
-                    if "locked" in result.message.lower():
-                        st.error("Account locked. Contact admin.")
-                    else:
-                        st.error(result.message)
+                    st.error(result.message)
 
         with tab_register:
             with st.form("register_form"):
