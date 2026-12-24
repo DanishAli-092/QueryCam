@@ -53,6 +53,8 @@ class AuthService:
         self._sessions: dict[str, int] = {}  # token -> user_id, in-memory only
 
     def register(self, username: str, plaintext_password: str) -> AuthResult:
+        if not username.strip() or not plaintext_password.strip():
+            return AuthResult(False, "Enter a username and a password.")
         if self.store.get_user_by_username(username) is not None:
             return AuthResult(False, "Username already exists.")
         hashed = self._hash_password(plaintext_password)
@@ -67,6 +69,9 @@ class AuthService:
         'tracks consecutive failed attempts ... temporarily suspending
         authentication to prevent unauthorized brute-force access.'
         """
+        if not username.strip() or not plaintext_password.strip():
+            return AuthResult(False, "Enter a username and a password.")
+
         user = self.store.get_user_by_username(username)
         if user is None:
             # Deliberately identical message to "wrong password" — do not
@@ -79,7 +84,8 @@ class AuthService:
                 remaining = int((locked_until_dt - datetime.utcnow()).total_seconds())
                 self.store.log_system_event(user.user_id, "LOGIN_BLOCKED",
                                              f"Attempt during lockout ({remaining}s remaining)")
-                return AuthResult(False, f"Account locked. Try again in {remaining}s.")
+                minutes, seconds = divmod(remaining, 60)
+                return AuthResult(False, f"Account locked. Try again in {minutes} min {seconds} s.")
             else:
                 # Lockout window has naturally expired — clear it.
                 self.store.reset_attempts(user.user_id)
