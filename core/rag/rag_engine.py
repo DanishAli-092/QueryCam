@@ -56,7 +56,8 @@ class RAGEngine:
                  metadata_store: SQLiteMetadataStore, llm: QwenLLMEngine,
                  orchestrator: GPUMutexOrchestrator | None = None,
                  top_k: int = config.PIPELINE.rag_top_k,
-                 max_distance: float = config.PIPELINE.rag_max_distance) -> None:
+                 max_distance: float = config.PIPELINE.rag_max_distance,
+                 max_distance_filtered: float = config.PIPELINE.rag_max_distance_filtered) -> None:
         self.encoder = encoder
         self.vector_store = vector_store
         self.metadata_store = metadata_store
@@ -64,6 +65,7 @@ class RAGEngine:
         self.orchestrator = orchestrator or GPUMutexOrchestrator.instance()
         self.top_k = top_k
         self.max_distance = max_distance
+        self.max_distance_filtered = max_distance_filtered
 
     def answer_query(self, session_id: str, query_text: str,
                       progress_callback: Callable[[str], None] | None = None) -> RAGAnswer:
@@ -141,7 +143,8 @@ class RAGEngine:
         candidates = max(self.top_k, config.PIPELINE.rag_candidates)
         hits = self.vector_store.similarity_search(query_vector, top_k=candidates,
                                                    session_id=session_id, filters=filters)
-        return [h for h in hits if h["distance"] <= self.max_distance]
+        limit = self.max_distance_filtered if filters else self.max_distance
+        return [h for h in hits if h["distance"] <= limit]
 
     def _spread_over_time(self, hits: list[dict], rows: dict[str, dict]) -> list[dict]:
         """Picks the top_k hits so that they cover different moments.
