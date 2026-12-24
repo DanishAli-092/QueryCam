@@ -126,6 +126,18 @@ def mentions_colour(query_text: str) -> bool:
     return bool(words & (set(COLOUR_NAMES) | _OTHER_COLOUR_WORDS))
 
 
+def unconfirmed_colour(query_text: str, captions: list[str]) -> str | None:
+    """A colour word in the question that is not a stored colour (e.g. "brown")
+    and that no caption of the results mentions, or None. Such a colour can
+    only be confirmed by a caption, because it is not saved with the object."""
+    caption_words = set(re.findall(r"[a-z]+", " ".join(captions).lower()))
+    for word in re.findall(r"[a-z]+", query_text.lower()):
+        if (word in _OTHER_COLOUR_WORDS and word not in _QUERY_COLOURS
+                and word not in caption_words):
+            return word
+    return None
+
+
 def parse_query_attributes(query_text: str) -> dict:
     """Finds colour / position words in a question.
 
