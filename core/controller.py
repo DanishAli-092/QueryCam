@@ -47,6 +47,7 @@ logger = logging.getLogger("querycam.controller")
 BLACK_AND_WHITE_NOTE = "This video is black and white, so colours cannot be confirmed."
 COLOUR_NOT_FOUND_NOTE = ("No {colour} object matching this question was found. "
                          "These are the closest matches, so check the pictures.")
+COLOUR_NOT_CONFIRMED_NOTE = "The colour {colour} could not be confirmed. Check the pictures."
 
 
 class IngestionResult:
@@ -510,7 +511,7 @@ class QueryCamController:
 
         answer = self._with_all_timestamps(result.answer_text, result.timestamps)
         answer = self._with_colour_note(session_id, query_text, answer,
-                                        result.missing_colour)
+                                        result.missing_colour, result.unconfirmed_colour)
         record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text,
                             answer_text=answer, retrieved_context_ids=result.context_object_ids)
         self.store.persist_chat_log(record)
@@ -529,15 +530,19 @@ class QueryCamController:
         return f"{answer}\n\n{title}: {', '.join(left_out)}"
 
     def _with_colour_note(self, session_id: str, query_text: str, answer: str,
-                          missing_colour: str | None = None) -> str:
+                          missing_colour: str | None = None,
+                          unconfirmed_colour: str | None = None) -> str:
         """Puts a warning above the answer when the question asks for a colour
         but the video is black & white, or nothing with that colour was found
-        and the closest matches are shown instead. It is written by the app, not
+        and the closest matches are shown instead, or the colour is one we do
+        not store (e.g. brown) and no caption mentions it. It is written by the app, not
         by Qwen, so it is always there and is also saved in the history and the PDF."""
         if mentions_colour(query_text) and self.store.is_black_and_white_video(session_id):
             return f"{BLACK_AND_WHITE_NOTE}\n\n{answer}"
         if missing_colour:
             return f"{COLOUR_NOT_FOUND_NOTE.format(colour=missing_colour)}\n\n{answer}"
+        if unconfirmed_colour:
+            return f"{COLOUR_NOT_CONFIRMED_NOTE.format(colour=unconfirmed_colour)}\n\n{answer}"
         return answer
 
     def update_ui_display(self, result: str) -> None:
