@@ -135,7 +135,10 @@ class PipelineConfig:
     # ChromaDB cosine distance = 1 - similarity (0 = same meaning). Hits
     # farther than this are treated as "not in the video" (TC-08).
     # Tune on real footage if good matches get dropped.
-    rag_max_distance: float = 0.75
+    rag_max_distance: float = 0.60
+    # Looser limit when the colour / position in the question was already
+    # matched exactly, so the hits are checked once before.
+    rag_max_distance_filtered: float = 0.75
 
     qwen_context_window: int = 4096
     qwen_max_new_tokens: int = 512
