@@ -690,7 +690,9 @@ def render_export_tab(ctrl: QueryCamController) -> None:
         return
 
     options = {f"[{r.log_id}] {r.timestamp} — {r.query_text[:60]}": r.log_id for r in history}
-    selected_labels = st.multiselect("Select interactions to include", list(options.keys()))
+    # Everything is selected at first, so no question is left out by mistake.
+    selected_labels = st.multiselect("Questions in the report (remove the ones you do not need)",
+                                     list(options), default=list(options))
     include_frames = st.checkbox("Embed annotated YOLO evidence frames", value=True)
 
     if st.button("Export PDF", type="primary"):
