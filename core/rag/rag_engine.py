@@ -49,6 +49,7 @@ class RAGAnswer:
     context_object_ids: list[str] = field(default_factory=list)
     timestamps: list[str] = field(default_factory=list)
     raw_hits: list[dict] = field(default_factory=list)
+    missing_colour: str | None = None  # asked colour that no matching object has
 
 
 class RAGEngine:
@@ -81,6 +82,7 @@ class RAGEngine:
         # metadata filter ("person in red on the left" -> red AND left).
         filters = parse_query_attributes(query_text)
         hits = []
+        missing_colour = None
         if filters:
             _report(f"Filtering by {filters}...")
             hits = self._search(query_vector, session_id, filters)
@@ -88,6 +90,7 @@ class RAGEngine:
             # No filter words, or nothing matched them (e.g. a video ingested
             # before PB-17 has no colour data): plain semantic search.
             hits = self._search(query_vector, session_id, None)
+            missing_colour = filters.get("colour")  # the controller warns the user
         if not hits:
             logger.info("RAGEngine: no relevant hits for session=%s query=%r", session_id, query_text)
             return RAGAnswer(answer_text="")  # Qwen is not loaded at all
@@ -134,7 +137,8 @@ class RAGEngine:
         _report("✅ GPU lock released — Qwen idle.")
 
         return RAGAnswer(answer_text=answer_text, context_object_ids=deduped_object_ids,
-                         timestamps=formatted_timestamps, raw_hits=hits)
+                         timestamps=formatted_timestamps, raw_hits=hits,
+                         missing_colour=missing_colour)
 
     def _search(self, query_vector, session_id: str, filters: dict | None) -> list[dict]:
         """Candidate search, best match first, keeping only close matches.
