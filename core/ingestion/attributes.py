@@ -14,6 +14,8 @@ They are stored as metadata next to the BLIP caption, so a query such as
 
 from __future__ import annotations
 
+import re
+
 import cv2
 import numpy as np
 
@@ -111,6 +113,17 @@ def grid_cell(box: BoundingBox, frame_w: int, frame_h: int) -> tuple[str, str]:
 _QUERY_COLOURS = {c: c for c in COLOUR_NAMES} | {"grey": "gray"}
 _QUERY_ROWS = {"top": "top", "upper": "top", "bottom": "bottom", "lower": "bottom"}
 _QUERY_COLS = {"left": "left", "right": "right", "center": "center", "centre": "center"}
+
+
+# Colour words that people use but that are not stored as a colour name.
+_OTHER_COLOUR_WORDS = {"grey", "pink", "brown", "maroon", "navy", "silver", "violet",
+                       "golden", "beige", "cream"}
+
+
+def mentions_colour(query_text: str) -> bool:
+    """True when the question contains any colour word."""
+    words = set(re.findall(r"[a-z]+", query_text.lower()))
+    return bool(words & (set(COLOUR_NAMES) | _OTHER_COLOUR_WORDS))
 
 
 def parse_query_attributes(query_text: str) -> dict:
