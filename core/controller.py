@@ -27,7 +27,8 @@ import cv2
 import config
 from core.export.pdf_exporter import EvidenceFrame, PDFExporter
 from core.ingestion.attributes import (colour_text, dominant_colour, grid_cell,
-                                       is_black_and_white, parse_query_attributes)
+                                       is_black_and_white, mentions_colour,
+                                       parse_query_attributes)
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
 from core.models.blip_captioner import BLIPCaptioner
 from core.models.qwen_llm import QwenLLMEngine
@@ -42,6 +43,8 @@ from core.video_utils import ensure_browser_playable
 from dto.entities import ChatRecord, DetectedObject, VideoSession
 
 logger = logging.getLogger("querycam.controller")
+
+BLACK_AND_WHITE_NOTE = "This video is black and white, so colours cannot be confirmed."
 
 
 class IngestionResult:
@@ -497,17 +500,27 @@ class QueryCamController:
             return QueryResult(False, f"Query failed: {type(e).__name__}: {e}")
 
         if not result.context_object_ids:
-            answer = "No relevant timestamps found. Try different keywords."
+            answer = self._with_colour_note(session_id, query_text,
+                                            "No relevant timestamps found. Try different keywords.")
             record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text, answer_text=answer)
             self.store.persist_chat_log(record)
             return QueryResult(True, "No matches.", answer=answer)
 
+        answer = self._with_colour_note(session_id, query_text, result.answer_text)
         record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text,
-                            answer_text=result.answer_text, retrieved_context_ids=result.context_object_ids)
+                            answer_text=answer, retrieved_context_ids=result.context_object_ids)
         self.store.persist_chat_log(record)
         self.store.log_system_event(user_id, "QUERY", f"session={session_id}: {query_text!r}")
-        return QueryResult(True, "OK", answer=result.answer_text,
+        return QueryResult(True, "OK", answer=answer,
                            evidence=self.get_evidence(result.context_object_ids, query_text))
+
+    def _with_colour_note(self, session_id: str, query_text: str, answer: str) -> str:
+        """Puts a warning above the answer when the question asks for a colour
+        but the video is black & white. It is written by the app, not by Qwen,
+        so it is always there and is also saved in the history and the PDF."""
+        if mentions_colour(query_text) and self.store.is_black_and_white_video(session_id):
+            return f"{BLACK_AND_WHITE_NOTE}\n\n{answer}"
+        return answer
 
     def update_ui_display(self, result: str) -> None:
         logger.debug("update_ui_display: %s", result)
