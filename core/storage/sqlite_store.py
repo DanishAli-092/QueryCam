@@ -506,6 +506,18 @@ class SQLiteMetadataStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def is_black_and_white_video(self, session_id: str) -> bool:
+        """True when no object of the video has a known colour. Ingestion saves
+        "unknown" for every object in a black & white frame."""
+        total, unknown = self._conn.execute(
+            """SELECT COUNT(*), SUM(do.dominant_colour = 'unknown')
+               FROM DETECTED_OBJECT do
+               JOIN FRAME f ON f.frame_id = do.frame_id
+               WHERE f.session_id = ?""",
+            (session_id,),
+        ).fetchone()
+        return total > 0 and total == unknown
+
     def get_session_detections(self, session_id: str) -> list[dict]:
         """One row PER DETECTED_OBJECT (not grouped) — each with its own
         crop image, its own label+confidence, and its parent frame's full
