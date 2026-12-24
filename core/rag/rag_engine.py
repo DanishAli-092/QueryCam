@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import config
-from core.ingestion.attributes import parse_query_attributes
+from core.ingestion.attributes import parse_query_attributes, unconfirmed_colour
 from core.models.qwen_llm import QwenLLMEngine
 from core.models.sentence_encoder import SentenceTransformerEncoder
 from core.orchestration.gpu_mutex import GPUMutexOrchestrator, Phase, gpu_locked
@@ -50,6 +50,7 @@ class RAGAnswer:
     timestamps: list[str] = field(default_factory=list)
     raw_hits: list[dict] = field(default_factory=list)
     missing_colour: str | None = None  # asked colour that no matching object has
+    unconfirmed_colour: str | None = None  # asked colour we do not store and no caption mentions
 
 
 class RAGEngine:
@@ -120,6 +121,7 @@ class RAGEngine:
         formatted_timestamps = [e[1] for e in enriched]
         deduped_object_ids = [e[2] for e in enriched]
         context_strings = [e[3] for e in enriched]
+        captions = [ts_by_object_id[object_id]["blip_caption"] for object_id in deduped_object_ids]
 
         # Step 4: only Qwen needs the GPU, so only this part holds the lock.
         _report("🔒 Acquiring GPU lock for Qwen...")
@@ -138,7 +140,8 @@ class RAGEngine:
 
         return RAGAnswer(answer_text=answer_text, context_object_ids=deduped_object_ids,
                          timestamps=formatted_timestamps, raw_hits=hits,
-                         missing_colour=missing_colour)
+                         missing_colour=missing_colour,
+                         unconfirmed_colour=unconfirmed_colour(query_text, captions))
 
     def _search(self, query_vector, session_id: str, filters: dict | None) -> list[dict]:
         """Candidate search, best match first, keeping only close matches.
