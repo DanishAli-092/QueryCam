@@ -433,6 +433,22 @@ class SQLiteMetadataStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_report_info(self, session_id: str) -> dict:
+        """The video's details for the PDF report, with the number of detected
+        objects and the number of frames they were found in."""
+        row = self._conn.execute(
+            """SELECT vs.video_path, vs.fps, vs.total_frames, vs.upload_time,
+                      COUNT(do.object_id) AS object_count,
+                      COUNT(DISTINCT do.frame_id) AS frame_count
+               FROM VIDEO_SESSION vs
+               LEFT JOIN FRAME f ON f.session_id = vs.session_id
+               LEFT JOIN DETECTED_OBJECT do ON do.frame_id = f.frame_id
+               WHERE vs.session_id = ?
+               GROUP BY vs.session_id""",
+            (session_id,),
+        ).fetchone()
+        return dict(row)
+
     def save_frame_metadata(self, frame: Frame) -> bool:
         try:
             with self._cursor() as cur:
@@ -494,7 +510,7 @@ class SQLiteMetadataStore:
             return []
         placeholders = ",".join("?" for _ in object_ids)
         rows = self._conn.execute(
-            f"""SELECT do.object_id, do.yolo_label, do.blip_caption, do.crop_image_path,
+            f"""SELECT do.object_id, do.yolo_label, do.confidence, do.blip_caption, do.crop_image_path,
                        do.dominant_colour, do.grid_cell,
                        do.bbox_x, do.bbox_y, do.bbox_w, do.bbox_h,
                        f.session_id, f.frame_index, f.timestamp_sec, f.frame_image_path
