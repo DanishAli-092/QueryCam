@@ -25,7 +25,7 @@ from typing import Callable
 import cv2
 
 import config
-from core.export.pdf_exporter import EvidenceFrame, PDFExporter
+from core.export.pdf_exporter import PDFExporter
 from core.ingestion.attributes import (colour_text, dominant_colour, grid_cell,
                                        is_black_and_white, mentions_colour,
                                        parse_query_attributes)
@@ -540,11 +540,6 @@ class QueryCamController:
             self.store.log_system_event(user_id, "CLEAR_HISTORY", f"session={session_id}")
         return ok
 
-    def get_record_timestamps(self, record: ChatRecord) -> list[str]:
-        """Video timestamps (HH:MM:SS.mmm) behind one saved answer, sorted and
-        de-duplicated. Rebuilt from SQLite, so old answers get them too."""
-        return [e["timestamp"] for e in self.get_evidence(record.retrieved_context_ids, record.query_text)]
-
     def get_evidence(self, object_ids: list[str] | None, query_text: str) -> list[dict]:
         """The exhibits of one answer, sorted by time, one per timestamp: time,
         label, position and pictures. Read straight from SQLite, so it is always
@@ -570,6 +565,7 @@ class QueryCamController:
                 "label": row["yolo_label"],
                 "colour": colour_text(colour) if colour else None,
                 "cell": row.get("grid_cell"),
+                "confidence": row["confidence"],
                 "bbox": (row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"]),
                 "crop_path": row["crop_image_path"],
                 "frame_path": row["frame_image_path"],
@@ -580,38 +576,14 @@ class QueryCamController:
                    include_evidence_frames: bool = True, username: str | None = None) -> str:
         all_records = self.store.get_chat_history(session_id)
         selected = [r for r in all_records if r.log_id in log_ids]
-        evidence_frames = None
-        if include_evidence_frames and selected:
-            evidence_frames = self._build_evidence_frames(selected)
-        timestamps = {r.log_id: self.get_record_timestamps(r) for r in selected}
-        path = self.pdf_exporter.generate_report(session_id, selected, evidence_frames,
-                                                 investigator_username=username, timestamps=timestamps)
+        # Every exhibit of every answer, read again from SQLite, so old answers work too.
+        exhibits = {r.log_id: self.get_evidence(r.retrieved_context_ids, r.query_text) for r in selected}
+        path = self.pdf_exporter.generate_report(session_id, selected, exhibits,
+                                                 self.store.get_report_info(session_id),
+                                                 investigator_username=username,
+                                                 include_pictures=include_evidence_frames)
         self.store.log_system_event(user_id, "PDF_EXPORT", f"session={session_id}, path={path}")
         return path
-
-    def _build_evidence_frames(self, records: list[ChatRecord]) -> dict[int, EvidenceFrame]:
-        """
-        Uses the FULL annotated frame (bounding box + label drawn, at most
-        640px wide, original aspect ratio) rather than the tiny per-object
-        crop — the crop alone is often a handful of pixels for a distant
-        person, which looks heavily pixelated and gets stretched into an
-        odd aspect ratio when forced into a fixed-width PDF image box. The
-        full frame is both crisper AND more useful forensic evidence: it
-        shows WHERE in the scene the detection was, not just an isolated
-        sliver of it.
-        """
-        evidence: dict[int, EvidenceFrame] = {}
-        for record in records:
-            if not record.retrieved_context_ids:
-                continue
-            rows = self.store.fetch_timestamps(record.retrieved_context_ids[:1])
-            if not rows:
-                continue
-            frame_path = rows[0].get("frame_image_path")
-            if frame_path and Path(frame_path).exists():
-                evidence[record.log_id] = EvidenceFrame(
-                    image_path=frame_path, caption=f"{rows[0]['yolo_label']} @ frame {rows[0]['frame_index']}")
-        return evidence
 
     def get_session_gallery(self, session_id: str) -> list[dict]:
         return self.store.get_session_detections(session_id)
