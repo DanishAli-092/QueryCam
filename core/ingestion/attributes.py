@@ -5,7 +5,8 @@ PB-17 / US-13: colour and screen position of each detected object.
 
 Small, pure OpenCV/NumPy functions (CPU only, no model):
 
-    dominant_colour(crop, label)   -> "red", "blue", "black", ...
+    dominant_colour(crop, label)   -> ("red", 0.8)  colour name and confidence
+    combine_colours(...)           -> ("red", None, True)  HSV and BLIP colour together
     grid_cell(box, frame_w, frame_h) -> ("top", "left")  (3x3 grid)
 
 They are stored as metadata next to the BLIP caption, so a query such as
@@ -23,6 +24,10 @@ from dto.entities import BoundingBox
 
 COLOUR_NAMES = ("red", "orange", "yellow", "green", "blue", "purple",
                 "white", "gray", "black")
+# BLIP can also name these two; HSV cannot tell them from orange and red.
+BLIP_COLOURS = COLOUR_NAMES + ("pink", "brown")
+# Only colours that passed our blind test (31 of 33 right) may be "confirmed".
+CONFIRMABLE_COLOURS = ("red", "blue", "black", "white", "gray")
 GRID_ROWS = ("top", "middle", "bottom")
 GRID_COLS = ("left", "center", "right")
 
@@ -68,15 +73,18 @@ def _colour_region(crop: np.ndarray, label: str) -> np.ndarray:
     return crop[top:max(top + 1, bottom), w // 4: w - w // 4]
 
 
-def dominant_colour(crop_bgr: np.ndarray, label: str = "") -> str:
-    """Colour name of one detected object, or "unknown" for a tiny crop.
+def dominant_colour(crop_bgr: np.ndarray, label: str = "") -> tuple[str, float]:
+    """(colour name, confidence 0-1) of one detected object from its pixels.
+    ("unknown", 0) for a tiny crop.
 
     1. Enough pixels with a real colour -> the most common hue name.
+       Confidence: the share of pixels with that hue.
     2. Otherwise the object is black, gray or white, by median brightness.
+       Confidence: how far the brightness is from the nearest limit.
     """
     h, w = crop_bgr.shape[:2]
     if h < 4 or w < 4:
-        return "unknown"
+        return "unknown", 0.0
     hsv = cv2.cvtColor(_colour_region(crop_bgr, label), cv2.COLOR_BGR2HSV)
     hue, val = hsv[..., 0], hsv[..., 2]
     colourful = _chroma(hsv) >= MIN_CHROMA
@@ -86,17 +94,37 @@ def dominant_colour(crop_bgr: np.ndarray, label: str = "") -> str:
         for name, low, high in _HUE_RANGES:
             in_range = colourful & (hue >= low) & (hue < high)
             counts[name] = counts.get(name, 0) + int(in_range.sum())
-        return max(counts, key=counts.get)
+        name = max(counts, key=counts.get)
+        return name, counts[name] / hue.size
 
-    brightness = np.median(val[~colourful])
+    brightness = float(np.median(val[~colourful]))
     if brightness < BLACK_BELOW:
-        return "black"
-    return "white" if brightness >= WHITE_FROM else "gray"
+        return "black", (BLACK_BELOW - brightness) / BLACK_BELOW
+    if brightness >= WHITE_FROM:
+        return "white", (brightness - WHITE_FROM) / (255 - WHITE_FROM)
+    half_range = (WHITE_FROM - BLACK_BELOW) / 2
+    return "gray", min(brightness - BLACK_BELOW, WHITE_FROM - brightness) / half_range
 
 
-def colour_text(colour: str) -> str:
-    """Colour as shown to the user: "red", or "colour unknown"."""
-    return "colour unknown" if colour == "unknown" else colour
+def combine_colours(hsv: tuple[str, float], blip: tuple[str, float]) -> tuple[str, str | None, bool]:
+    """(colour, second colour, confirmed) from the two (colour, confidence) readings.
+
+    Same colour from both -> confirmed, if that colour passed our test.
+    Different colours -> both are kept, the more confident one first, but
+    never confirmed. The object can then be found by either colour.
+    """
+    if hsv[0] == blip[0]:
+        return hsv[0], None, hsv[0] in CONFIRMABLE_COLOURS
+    if blip[1] >= hsv[1]:
+        return blip[0], hsv[0], False
+    return hsv[0], blip[0], False
+
+
+def colour_text(colour: str, second: str | None = None) -> str:
+    """Colour as shown to the user: "red", "white or gray", or "colour unknown"."""
+    if colour == "unknown":
+        return "colour unknown"
+    return f"{colour} or {second}" if second else colour
 
 
 def grid_cell(box: BoundingBox, frame_w: int, frame_h: int) -> tuple[str, str]:
