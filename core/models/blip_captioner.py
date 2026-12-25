@@ -169,6 +169,46 @@ class BLIPCaptioner(GPU_Model):
             captions.extend(t.strip() for t in texts)
         return captions
 
+    def name_colour(
+        self,
+        crop: np.ndarray,
+        label: str,
+        colours: tuple[str, ...],
+        orchestrator: GPUMutexOrchestrator | None = None,
+    ) -> tuple[str, float]:
+        """
+        Asks BLIP which colour fits the object best -> (colour, confidence 0-1).
+
+        BLIP reads one sentence per colour ("a person wearing a red shirt",
+        "a person wearing a blue shirt", ...) and gives each a score for how
+        well it fits the picture. The best score wins; softmax turns the
+        scores into shares that add up to 1.
+        """
+        if not self.is_loaded or self._model is None:
+            raise ModelNotLoadedError("Call load_model() before name_colour().")
+        self._assert_lock_held(orchestrator)
+
+        sentences = [f"a person wearing a {c} shirt" if label == "person" else f"a {c} {label}"
+                     for c in colours]
+        image = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        inputs = self.processor(images=image, text=sentences, return_tensors="pt", padding=True).to(self.device)
+        pixels = inputs["pixel_values"]
+        if self.device == "cuda":
+            pixels = pixels.half()
+        words, mask = inputs["input_ids"], inputs["attention_mask"]
+
+        with torch.no_grad():
+            # The picture is encoded once and shared by all sentences.
+            picture = self._model.vision_model(pixel_values=pixels)[0].expand(len(colours), -1, -1)
+            logits = self._model.text_decoder(input_ids=words, attention_mask=mask,
+                                              encoder_hidden_states=picture).logits
+            # Score of a sentence = sum of the log probabilities of its words.
+            log_probs = logits.float().log_softmax(-1)[:, :-1]
+            word_scores = log_probs.gather(-1, words[:, 1:, None])[..., 0] * mask[:, 1:]
+            shares = word_scores.sum(1).softmax(0)
+        best = int(shares.argmax())
+        return colours[best], float(shares[best])
+
     # ------------------------------------------------------------------ #
     # Internals
     # ------------------------------------------------------------------ #
