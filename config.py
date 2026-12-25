@@ -96,6 +96,10 @@ class PipelineConfig:
     # keyframe and they overlap at least this much (IoU, 0..1), it is treated
     # as the same object that did not move, and its BLIP caption is reused.
     caption_reuse_iou: float = 0.5
+    # The two pictures must also look alike (1 = same picture, 0 = nothing in
+    # common), because another person can stand where the first one was. In 110
+    # pairs from 13 videos every changed person was below 0.5.
+    caption_reuse_similarity: float = 0.5
     # An object that matches the previous keyframe (did not move: same label,
     # IoU >= caption_reuse_iou) is saved again only after this many seconds,
     # not in every keyframe. A safe or a parked car then fills the index once
