@@ -89,6 +89,8 @@ class DetectedObject:
     crop_image_path: Optional[str] = None
     dominant_colour: Optional[str] = None   # PB-17, e.g. "red"
     grid_cell: Optional[str] = None         # PB-17, e.g. "top-left"
+    second_colour: Optional[str] = None     # the other reading when HSV and BLIP disagree
+    colour_confirmed: Optional[bool] = None  # HSV and BLIP agree on the colour; None = not checked
 
 
 @dataclass
