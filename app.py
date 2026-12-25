@@ -422,7 +422,8 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                         st.image(obj["crop_image_path"], width=120)
                         st.caption(f"{obj['yolo_label']} ({obj['confidence']:.2f})")
                         if obj.get("dominant_colour"):
-                            colour = colour_text(obj["dominant_colour"], obj.get("second_colour"))
+                            colour = colour_text(obj["dominant_colour"], obj.get("second_colour"),
+                                                 obj.get("colour_confirmed"))
                             st.caption(f"{colour} · {obj['grid_cell']}")
                 st.divider()
 
