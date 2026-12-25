@@ -540,7 +540,7 @@ class QueryCamController:
             self.store.persist_chat_log(record)
             return QueryResult(True, "No matches.", answer=answer)
 
-        answer = self._with_all_timestamps(result.answer_text, result.timestamps)
+        answer = self._with_positions(result.answer_text, result.timestamps, result.positions)
         answer = self._with_colour_note(session_id, query_text, answer,
                                         result.missing_colour, result.unconfirmed_colour)
         record = ChatRecord(user_id=user_id, session_id=session_id, query_text=query_text,
@@ -551,9 +551,17 @@ class QueryCamController:
                            evidence=self.get_evidence(result.context_object_ids, query_text))
 
     @staticmethod
-    def _with_all_timestamps(answer: str, timestamps: list[str]) -> str:
-        """Qwen often names only some of the exhibits. The times it left out are
-        added below its answer, so the text always agrees with the pictures."""
+    def _with_positions(answer: str, timestamps: list[str], positions: list[str | None]) -> str:
+        """Lists the times of all exhibits by their position in the frame, below
+        Qwen's answer. The app writes this from SQLite, because Qwen mixed up
+        positions and left out times. Now the text always agrees with the pictures."""
+        if any(positions):
+            by_position: dict[str, list[str]] = {}
+            for time_text, position in zip(timestamps, positions):
+                by_position.setdefault(position or "not saved", []).append(time_text)
+            lines = [f"- {position}: {', '.join(times)}" for position, times in by_position.items()]
+            return f"{answer}\n\nPosition in the frame:\n" + "\n".join(lines)
+        # Videos ingested before PB-17 have no positions: list only the missing times.
         left_out = [t for t in timestamps if t not in answer]
         if not left_out:
             return answer
