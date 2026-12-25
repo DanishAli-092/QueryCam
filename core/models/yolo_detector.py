@@ -144,7 +144,7 @@ class YOLOv11Detector(CPU_Model):
 
     def _preprocess(self, frame: np.ndarray) -> tuple[np.ndarray, float, int, int]:
         """Letterbox, the same way Ultralytics does it during training:
-        scale the frame to fit 640x640 WITHOUT changing its shape, then pad
+        scale the frame to fit input_size WITHOUT changing its shape, then pad
         the rest with gray (114). Plain resizing would squash a 16:9 CCTV
         frame, so people and cars look thinner than in the training data.
 
@@ -168,7 +168,7 @@ class YOLOv11Detector(CPU_Model):
                      scale: float, pad_x: int, pad_y: int) -> list[BoundingBox]:
         """
         Decodes YOLOv11's native ONNX export layout: (1, 4 + num_classes, num_anchors),
-        cx/cy/w/h in the model's 640x640 input space, followed by per-class scores
+        cx/cy/w/h in the model's input_size space, followed by per-class scores
         (Ultralytics does NOT apply sigmoid or objectness separately in this head).
         """
         predictions = np.squeeze(raw_output, axis=0).T  # -> (num_anchors, 4 + num_classes)
