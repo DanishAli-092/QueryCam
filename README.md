@@ -43,7 +43,7 @@ and shows it in a native WebView2 window. For UI work only:
 
 | File | Where |
 |---|---|
-| Fine-tuned YOLOv11n ONNX | `data/weights/yolo11n_querycam_640.onnx` |
+| Fine-tuned YOLOv11n ONNX | `data/weights/querycam_main_n_960x544.onnx` |
 | Qwen2.5-1.5B-Instruct Q4_K_M GGUF | `data/weights/qwen2.5-1.5b-instruct-q4_k_m.gguf` |
 | BLIP-Base, all-MiniLM-L6-v2 | HuggingFace cache |
 
