@@ -97,7 +97,7 @@ _SYSTEM_PROMPT = (
     "the context does not contain the answer, say so plainly instead of "
     "guessing. Answer in short, plain sentences, the way an investigator "
     "would write a report. Do not copy the context lines word for word; "
-    "describe what was seen and mention colour and position in words. If "
+    "describe what was seen and mention colour in words. If "
     "several moments show the same thing, summarise them in one sentence "
     "and list their timestamps."
 )
@@ -191,8 +191,8 @@ class QwenLLMEngine(GPU_Model):
         """
         prompt  : the user's raw natural-language query.
         context : formatted strings, one per retrieved chunk, e.g.
-                  'At 00:01:04.200: a person, mainly black, in the middle-left
-                  of the frame. Caption: "a person wearing a black backpack".'
+                  'At 00:01:04.200: a person, mainly black.
+                  Caption: "a person wearing a black backpack".'
                   — this is exactly the RAGEngine's job to assemble
                   (see core/rag/rag_engine.py) from ChromaDB hits +
                   SQLiteMetadataStore.fetch_timestamps().
