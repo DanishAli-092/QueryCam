@@ -153,7 +153,7 @@ class QueryCamController:
         completed = False
         try:
             with gpu_locked(Phase.INGESTION, self.orchestrator):
-                _report("Extracting frames (OpenCV motion filter, 5FPS, max 640px)...")
+                _report("Extracting frames (OpenCV motion filter, 5FPS, max 960px)...")
                 frames = self.motion_filter.extract_frames(video_path, session.session_id)
                 self.motion_filter.compute_timestamps(video_path)
 
@@ -369,6 +369,10 @@ class QueryCamController:
                     # so semantic search can use them too; the metadata fields
                     # allow an exact filter ("red" AND "left").
                     document = f"{caption}. colour: {colour_text(colour, second_colour)}. position: {cell}"
+                    # BLIP often describes only the person in a picture of a bag, so
+                    # "Is there a bag?" would miss it. The YOLO name fixes that.
+                    if box.label != "person":
+                        document = f"{box.label}. {document}"
                     embedding = self.encoder.encode_text(document)
                     self.vector_store.insert_vector(
                         vector_id=object_id, embedding=embedding, document=document,
