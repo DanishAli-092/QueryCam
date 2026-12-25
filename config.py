@@ -63,7 +63,9 @@ class HardwareConfig:
 @dataclass(frozen=True)
 class PipelineConfig:
     target_fps: int = 5
-    frame_size: tuple[int, int] = (640, 640)
+    # (width, height) the detector was exported with. Keyframes are also shrunk
+    # to fit inside it, so it sets the size of the saved crops too.
+    frame_size: tuple[int, int] = (960, 544)
     motion_diff_threshold: float = 5.0
     motion_pixel_diff_threshold: int = 25
     motion_area_ratio: float = 0.04   #0.03 discard 75% frames
@@ -124,10 +126,11 @@ class PipelineConfig:
     #     "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase",
     #     "scissors", "teddy bear", "hair drier", "toothbrush",
     # )
+    # Must be in the same order as in the ONNX file, or the labels are wrong.
+    # "bag" covers backpack, handbag and suitcase.
     yolo_classes: tuple[str, ...] = (
-    "person", "car", "motorcycle", "bicycle", "bus", "truck",
-    "backpack", "handbag", "suitcase", "knife", "firearm",
-)
+        "person", "car", "motorcycle", "bicycle", "bus", "truck", "bag", "firearm",
+    )
     
     embedding_dimension: int = 384
     rag_top_k: int = 5
@@ -163,7 +166,7 @@ class SecurityConfig:
 
 @dataclass(frozen=True)
 class ModelPaths:
-    yolo_onnx: Path = MODEL_WEIGHTS_DIR / "yolo11n_querycam_640.onnx"
+    yolo_onnx: Path = MODEL_WEIGHTS_DIR / "querycam_main_n_960x544.onnx"
     blip_model_id: str = "Salesforce/blip-image-captioning-base"
     sentence_transformer_id: str = "sentence-transformers/all-MiniLM-L6-v2"
     qwen_gguf: Path = MODEL_WEIGHTS_DIR / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
