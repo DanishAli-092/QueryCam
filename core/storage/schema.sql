@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS DETECTED_OBJECT (
     blip_caption      TEXT NOT NULL,
     dominant_colour   TEXT NULL,   -- PB-17: HSV colour name, e.g. 'red'
     grid_cell         TEXT NULL,   -- PB-17: 3x3 grid position, e.g. 'top-left'
+    second_colour     TEXT NULL,   -- the other colour when HSV and BLIP disagree
+    colour_confirmed  INTEGER NULL, -- 1 = HSV and BLIP agree, 0 = not certain, NULL = not checked
     FOREIGN KEY (frame_id) REFERENCES FRAME(frame_id)
 );
 CREATE INDEX IF NOT EXISTS idx_object_frame ON DETECTED_OBJECT (frame_id, object_id);
