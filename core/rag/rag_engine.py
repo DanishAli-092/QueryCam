@@ -48,6 +48,7 @@ class RAGAnswer:
     answer_text: str
     context_object_ids: list[str] = field(default_factory=list)
     timestamps: list[str] = field(default_factory=list)
+    positions: list[str | None] = field(default_factory=list)  # grid cell of each timestamp
     raw_hits: list[dict] = field(default_factory=list)
     missing_colour: str | None = None  # asked colour that no matching object has
     unconfirmed_colour: str | None = None  # asked colour we do not store and no caption mentions
@@ -121,6 +122,7 @@ class RAGEngine:
         formatted_timestamps = [e[1] for e in enriched]
         deduped_object_ids = [e[2] for e in enriched]
         context_strings = [e[3] for e in enriched]
+        positions = [ts_by_object_id[object_id].get("grid_cell") for object_id in deduped_object_ids]
         captions = [ts_by_object_id[object_id]["blip_caption"] for object_id in deduped_object_ids]
 
         # Step 4: only Qwen needs the GPU, so only this part holds the lock.
@@ -139,7 +141,7 @@ class RAGEngine:
         _report("✅ GPU lock released — Qwen idle.")
 
         return RAGAnswer(answer_text=answer_text, context_object_ids=deduped_object_ids,
-                         timestamps=formatted_timestamps, raw_hits=hits,
+                         timestamps=formatted_timestamps, positions=positions, raw_hits=hits,
                          missing_colour=missing_colour,
                          unconfirmed_colour=unconfirmed_colour(query_text, captions))
 
@@ -189,8 +191,9 @@ class RAGEngine:
     @staticmethod
     def _context_line(ts_str: str, row: dict) -> str:
         """One retrieved object as a plain-English sentence for Qwen, e.g.
-        'At 00:24:10.200: a person, mainly black, in the middle-right of the
-        frame. Caption: "a man in a black shirt".'
+        'At 00:24:10.200: a person, mainly black. Caption: "a man in a black shirt".'
+        The position is left out: Qwen mixed up the positions of several times,
+        so the controller writes them below the answer instead.
         Plain words (no brackets or tags) so the small LLM does not copy
         machine-style text into its answer."""
         line = f"At {ts_str}: a {row['yolo_label']}"
@@ -198,8 +201,6 @@ class RAGEngine:
             line += ", colour unknown"
         elif row.get("dominant_colour"):
             line += f", mainly {colour_text(row['dominant_colour'], row.get('second_colour'))}"
-        if row.get("grid_cell"):
-            line += f", in the {row['grid_cell']} of the frame"
         return f'{line}. Caption: "{row["blip_caption"]}".'
 
     @staticmethod
