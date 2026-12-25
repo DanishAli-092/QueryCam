@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import config
-from core.ingestion.attributes import parse_query_attributes, unconfirmed_colour
+from core.ingestion.attributes import colour_text, parse_query_attributes, unconfirmed_colour
 from core.models.qwen_llm import QwenLLMEngine
 from core.models.sentence_encoder import SentenceTransformerEncoder
 from core.orchestration.gpu_mutex import GPUMutexOrchestrator, Phase, gpu_locked
@@ -151,7 +151,18 @@ class RAGEngine:
         hits = self.vector_store.similarity_search(query_vector, top_k=candidates,
                                                    session_id=session_id, filters=filters)
         limit = self.max_distance_filtered if filters else self.max_distance
-        return [h for h in hits if h["distance"] <= limit]
+        hits = [h for h in hits if h["distance"] <= limit]
+        if filters and "colour" in filters:
+            hits.sort(key=lambda h: self._colour_rank(h["metadata"], filters["colour"]))
+        return hits
+
+    @staticmethod
+    def _colour_rank(metadata: dict, colour: str) -> int:
+        """Surest colour first: 0 = confirmed, 1 = first colour, 2 = second colour.
+        The sort is stable, so equal ranks stay ordered by distance."""
+        if metadata.get("colour") != colour:
+            return 2
+        return 0 if metadata.get("colour_confirmed") else 1
 
     def _spread_over_time(self, hits: list[dict], rows: dict[str, dict]) -> list[dict]:
         """Picks the top_k hits so that they cover different moments.
@@ -186,7 +197,7 @@ class RAGEngine:
         if row.get("dominant_colour") == "unknown":
             line += ", colour unknown"
         elif row.get("dominant_colour"):
-            line += f", mainly {row['dominant_colour']}"
+            line += f", mainly {colour_text(row['dominant_colour'], row.get('second_colour'))}"
         if row.get("grid_cell"):
             line += f", in the {row['grid_cell']} of the frame"
         return f'{line}. Caption: "{row["blip_caption"]}".'
