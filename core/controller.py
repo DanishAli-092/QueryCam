@@ -29,8 +29,7 @@ import config
 from core.export.pdf_exporter import PDFExporter
 from core.ingestion.attributes import (BLIP_COLOURS, colour_text, combine_colours,
                                        dominant_colour, grid_cell,
-                                       is_black_and_white, mentions_colour,
-                                       parse_query_attributes)
+                                       is_black_and_white, mentions_colour)
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
 from core.models.blip_captioner import BLIPCaptioner
 from core.models.qwen_llm import QwenLLMEngine
@@ -605,7 +604,7 @@ class QueryCamController:
         """
         if not object_ids:
             return []
-        show_colour = "colour" in parse_query_attributes(query_text or "")
+        show_colour = mentions_colour(query_text or "")
         evidence: list[dict] = []
         seen: set[str] = set()
         for row in self.store.fetch_timestamps(object_ids):  # sorted by timestamp_sec in SQL
@@ -618,7 +617,8 @@ class QueryCamController:
                 "timestamp": ts,
                 "seconds": row["timestamp_sec"],
                 "label": row["yolo_label"],
-                "colour": colour_text(colour, row.get("second_colour")) if colour else None,
+                "colour": (colour_text(colour, row.get("second_colour"), row.get("colour_confirmed"))
+                           if colour else None),
                 "cell": row.get("grid_cell"),
                 "confidence": row["confidence"],
                 "bbox": (row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"]),
