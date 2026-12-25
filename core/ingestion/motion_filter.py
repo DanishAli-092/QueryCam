@@ -42,10 +42,10 @@ logger = logging.getLogger("querycam.ingestion.motion_filter")
 # Only the two formats the SRS/SDS promise (US-03).
 _SUPPORTED_EXTENSIONS = {".mp4", ".avi"}
 
-# Maximum keyframes held in RAM (at most 640x640x3 = ~1.17 MB each -> ~1.15 GB max).
+# Maximum keyframes held in RAM (at most 960x544x3 = ~1.5 MB each -> ~1.1 GB max).
 # Long-format videos with more keyframes transparently spill excess frames to
 # disk so the 16GB system RAM ceiling (SDS §1.1) is never threatened.
-_MAX_RAM_KEYFRAMES = 1000
+_MAX_RAM_KEYFRAMES = 700
 
 
 class VideoValidationError(ValueError):
@@ -116,7 +116,7 @@ class OpenCVMotionFilter:
         Single decode pass:
           1. Downsample native FPS -> self.fps_target (temporal downsampling),
              using cap.grab() on non-sampled frames to avoid useless CPU decode.
-          2. Shrink every sampled frame to fit self.frame_size (640x640), keeping its aspect ratio.
+          2. Shrink every sampled frame to fit self.frame_size (960x544), keeping its aspect ratio.
           3. Structural pixel-differencing against the previous *sampled*
              frame; frames whose changed-pixel area ratio exceeds
              motion_area_ratio are flagged is_keyframe=True (see
@@ -252,9 +252,9 @@ class OpenCVMotionFilter:
         return frames
 
     def _resize_keep_aspect(self, frame: np.ndarray) -> np.ndarray:
-        """Shrinks the frame so it fits inside frame_size (640x640) without
-        changing its shape: a 1280x720 frame becomes 640x360, not a squashed
-        640x640. YOLO then letterboxes it (see YOLOv11Detector._preprocess)."""
+        """Shrinks the frame so it fits inside frame_size (960x544) without
+        changing its shape: a 1280x720 frame becomes 960x540, never a
+        squashed one. YOLO then letterboxes it (see YOLOv11Detector._preprocess)."""
         max_w, max_h = self.frame_size
         h, w = frame.shape[:2]
         scale = min(max_w / w, max_h / h, 1.0)  # never enlarge small videos
