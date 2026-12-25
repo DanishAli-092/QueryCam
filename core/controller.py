@@ -23,10 +23,12 @@ from pathlib import Path
 from typing import Callable
 
 import cv2
+import numpy as np
 
 import config
 from core.export.pdf_exporter import PDFExporter
-from core.ingestion.attributes import (colour_text, dominant_colour, grid_cell,
+from core.ingestion.attributes import (BLIP_COLOURS, colour_text, combine_colours,
+                                       dominant_colour, grid_cell,
                                        is_black_and_white, mentions_colour,
                                        parse_query_attributes)
 from core.ingestion.motion_filter import OpenCVMotionFilter, VideoValidationError
@@ -240,8 +242,8 @@ class QueryCamController:
         reused_captions = 0
         skipped_static = 0
         total_keyframes = sum(1 for f in frames if f.is_keyframe)
-        # (box, caption, last_saved_sec) of the previous keyframe that had
-        # detections: used to reuse captions of objects that did not move,
+        # (box, caption, last_saved_sec, blip_colour, small_picture) of the previous
+        # keyframe that had detections: used to reuse BLIP results of objects that did not move,
         # and to save such objects only once per static_object_resave_sec.
         previous_objects: list[tuple] = []
         resave_sec = config.PIPELINE.static_object_resave_sec
@@ -293,15 +295,19 @@ class QueryCamController:
                 unmatched_previous = list(previous_objects)
                 captions: list[str | None] = []
                 last_saved: list[float | None] = []  # when the matched object was last saved
-                for box in boxes:
-                    match = self._find_same_object(box, unmatched_previous)
+                blip_colours: list[tuple[str, float] | None] = []  # (colour, confidence) from BLIP
+                small_pictures = [self._small_picture(crop) for crop in crops]
+                for box, small in zip(boxes, small_pictures):
+                    match = self._find_same_object(box, small, unmatched_previous)
                     if match is not None:
                         unmatched_previous.remove(match)
                         captions.append(match[1])
                         last_saved.append(match[2])
+                        blip_colours.append(match[3])
                     else:
                         captions.append(None)  # needs a new caption
                         last_saved.append(None)
+                        blip_colours.append(None)
 
                 # Step 2: caption all NEW objects of this frame together, in
                 # one batched BLIP call instead of one call per object.
@@ -311,6 +317,13 @@ class QueryCamController:
                     new_texts = self.blip.generate_captions([crops[i] for i in new_indices], self.orchestrator)
                     for i, text in zip(new_indices, new_texts):
                         captions[i] = text
+                # Ask BLIP for the colour too, as a second opinion to the HSV
+                # colour. Not in a black & white frame: it has no real colours.
+                if not no_colour:
+                    for i, known in enumerate(blip_colours):
+                        if known is None:
+                            blip_colours[i] = self.blip.name_colour(crops[i], boxes[i].label, BLIP_COLOURS,
+                                                                    self.orchestrator)
                 blip_sec = time.perf_counter() - t_blip
                 new_captions += len(new_indices)
                 reused_captions += len(boxes) - len(new_indices)
@@ -320,16 +333,17 @@ class QueryCamController:
                 # skipped, so each keyframe lists everyone who is in it.
                 t_save = time.perf_counter()
                 current_objects: list[tuple] = []
-                for box, crop_arr, caption, saved_at in zip(boxes, crops, captions, last_saved):
+                for box, crop_arr, caption, saved_at, blip_colour, small in zip(
+                        boxes, crops, captions, last_saved, blip_colours, small_pictures):
                     now = frame.timestamp_sec
                     if (box.label != "person" and saved_at is not None
                             and resave_sec > 0 and now - saved_at < resave_sec):
                         # Same object, did not move, saved recently: keep
                         # tracking it, but do not save it again yet.
-                        current_objects.append((box, caption, saved_at))
+                        current_objects.append((box, caption, saved_at, blip_colour, small))
                         skipped_static += 1
                         continue
-                    current_objects.append((box, caption, now))
+                    current_objects.append((box, caption, now, blip_colour, small))
 
                     object_id = str(uuid.uuid4())
                     crop_path = crop_dir / f"{object_id}.jpg"
@@ -337,25 +351,31 @@ class QueryCamController:
 
                     # PB-17: colour (HSV) and 3x3 grid position of this object.
                     # A black & white frame has no real colours to read.
-                    colour = "unknown" if no_colour else dominant_colour(crop_arr, box.label)
+                    colour, second_colour, confirmed = "unknown", None, None
+                    if not no_colour:
+                        hsv_colour = dominant_colour(crop_arr, box.label)
+                        if hsv_colour[0] != "unknown":
+                            colour, second_colour, confirmed = combine_colours(hsv_colour, blip_colour)
                     grid_row, grid_col = grid_cell(box, frame_w, frame_h)
                     cell = f"{grid_row}-{grid_col}"
 
                     detected_obj = DetectedObject(frame_id=frame.frame_id, yolo_label=box.label,
                                                   confidence=box.confidence, bbox=box, blip_caption=caption,
                                                   object_id=object_id, crop_image_path=str(crop_path),
-                                                  dominant_colour=colour, grid_cell=cell)
+                                                  dominant_colour=colour, grid_cell=cell,
+                                                  second_colour=second_colour, colour_confirmed=confirmed)
                     self.store.save_detected_object(detected_obj)
 
                     # The colour and position words are added to the indexed text,
                     # so semantic search can use them too; the metadata fields
                     # allow an exact filter ("red" AND "left").
-                    document = f"{caption}. colour: {colour}. position: {cell}"
+                    document = f"{caption}. colour: {colour_text(colour, second_colour)}. position: {cell}"
                     embedding = self.encoder.encode_text(document)
                     self.vector_store.insert_vector(
                         vector_id=object_id, embedding=embedding, document=document,
                         metadata={"session_id": session_id, "frame_id": frame.frame_id, "yolo_label": box.label,
-                                  "colour": colour, "grid_row": grid_row, "grid_col": grid_col,
+                                  "colour": colour, "second_colour": second_colour or "",
+                                  "colour_confirmed": bool(confirmed), "grid_row": grid_row, "grid_col": grid_col,
                                   "grid_cell": cell})
                     self.store.link_vector(object_id, object_id)
                     object_count += 1
@@ -381,15 +401,27 @@ class QueryCamController:
         return keyframe_count, object_count
 
     @staticmethod
-    def _find_same_object(box, previous_objects: list[tuple]):
-        """Returns the (box, caption, last_saved_sec) entry from the previous keyframe with the
+    def _small_picture(crop: np.ndarray) -> np.ndarray:
+        """The crop as a tiny 16x32 picture, scaled so that the dot product of
+        two of them is their correlation: 1 = same picture, about 0 = different."""
+        small = cv2.resize(crop, (16, 32), interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+        small -= small.mean()
+        length = np.linalg.norm(small)
+        return small / length if length > 0 else small
+
+    @staticmethod
+    def _find_same_object(box, small_picture: np.ndarray, previous_objects: list[tuple]):
+        """Returns the previous_objects entry (see _ingest_keyframes) with the
         same label and the highest overlap (IoU) with `box`, if that overlap
-        is at least config.PIPELINE.caption_reuse_iou. Otherwise None."""
+        is at least config.PIPELINE.caption_reuse_iou and the two pictures look
+        alike. Otherwise None."""
         best, best_iou = None, config.PIPELINE.caption_reuse_iou
         for previous in previous_objects:
             prev_box = previous[0]
             if prev_box.label != box.label:
                 continue
+            if float(small_picture @ previous[4]) < config.PIPELINE.caption_reuse_similarity:
+                continue  # another person or object is standing in the same place
             iou = QueryCamController._box_iou(box, prev_box)
             if iou >= best_iou:
                 best, best_iou = previous, iou
@@ -586,7 +618,7 @@ class QueryCamController:
                 "timestamp": ts,
                 "seconds": row["timestamp_sec"],
                 "label": row["yolo_label"],
-                "colour": colour_text(colour) if colour else None,
+                "colour": colour_text(colour, row.get("second_colour")) if colour else None,
                 "cell": row.get("grid_cell"),
                 "confidence": row["confidence"],
                 "bbox": (row["bbox_x"], row["bbox_y"], row["bbox_w"], row["bbox_h"]),
