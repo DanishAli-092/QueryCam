@@ -120,11 +120,18 @@ def combine_colours(hsv: tuple[str, float], blip: tuple[str, float]) -> tuple[st
     return hsv[0], blip[0], False
 
 
-def colour_text(colour: str, second: str | None = None) -> str:
-    """Colour as shown to the user: "red", "white or gray", or "colour unknown"."""
+def colour_text(colour: str, second: str | None = None, confirmed: bool | None = None) -> str:
+    """Colour in words: "red", "white or gray", or "colour unknown".
+
+    With `confirmed` it also says how sure it is: "red (confirmed)" or
+    "white or gray (not certain)". None = not checked (older videos): no remark.
+    """
     if colour == "unknown":
         return "colour unknown"
-    return f"{colour} or {second}" if second else colour
+    text = f"{colour} or {second}" if second else colour
+    if confirmed is None:
+        return text
+    return f"{text} (confirmed)" if confirmed else f"{text} (not certain)"
 
 
 def grid_cell(box: BoundingBox, frame_w: int, frame_h: int) -> tuple[str, str]:
