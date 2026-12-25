@@ -50,6 +50,7 @@ PAGE_BOTTOM = 277          # content stops here, the footer is below
 EXHIBIT_W = 82             # two exhibits per row
 EXHIBIT_MAX_H = 84         # keeps portrait videos from filling the page
 CAPTION_H = 11
+COLOUR_LINE_H = 4.6        # extra caption line, only when the question asked for a colour
 
 NOTES = (
     # The first note is about the pictures, so it is left out of a report without them.
@@ -62,7 +63,8 @@ NOTES = (
     "object is absent from the video.",
     "The detector can miss objects or give a wrong label. Detection confidence is not the probability "
     "that an exhibit answers the question.",
-    "Colours are estimated and can be wrong in dark or unevenly lit footage.",
+    "Colours are estimated and can be wrong in dark or unevenly lit footage. \"Confirmed\" means that two "
+    "automatic colour checks agreed. It does not mean that a person checked the colour.",
 )
 
 
@@ -338,7 +340,8 @@ class PDFExporter:
     @staticmethod
     def _exhibit_row(pdf: _ReportPDF, question: int, first: int, row: list[dict], include_pictures: bool) -> None:
         height = max(e["h"] for e in row)
-        pdf.keep_together(height + CAPTION_H)
+        caption_h = CAPTION_H + (COLOUR_LINE_H if any(e["colour"] for e in row) else 0)
+        pdf.keep_together(height + caption_h)
         y = pdf.get_y()
         for k, exhibit in enumerate(row):
             x = LEFT + k * (WIDTH - EXHIBIT_W)
@@ -347,16 +350,20 @@ class PDFExporter:
             elif include_pictures:
                 pdf.text_at(x, y + 7, EXHIBIT_W, "Picture not available", "I", 9, GREY, align="C")
             caption_y = y + height
-            pdf.box(x, caption_y, EXHIBIT_W, CAPTION_H, SOFT)
+            pdf.box(x, caption_y, EXHIBIT_W, caption_h, SOFT)
             pdf.box(x, caption_y, 24, 5.6, YELLOW)
             pdf.set_draw_color(*LINE)
-            pdf.rect(x, y, EXHIBIT_W, height + CAPTION_H)
+            pdf.rect(x, y, EXHIBIT_W, height + caption_h)
             pdf.text_at(x, caption_y + 0.3, 24, f"Exhibit {question}.{first + k}", "B", 9, align="C")
             pdf.text_at(x + 24, caption_y + 0.3, EXHIBIT_W - 24, exhibit["timestamp"], "B", 9, align="R")
             pdf.text_at(x, caption_y + 5.7, EXHIBIT_W,
                         f"{exhibit['label'].capitalize()}, {exhibit['cell'] or 'position not saved'}, "
                         f"detection confidence {exhibit['confidence']:.0%}", "", 8.5, GREY)
-        pdf.set_y(y + height + CAPTION_H + 4)
+            if exhibit["colour"]:
+                pdf.text_at(x, caption_y + 5.7 + COLOUR_LINE_H, EXHIBIT_W,
+                            exhibit["colour"].capitalize() if exhibit["colour"].startswith("colour")
+                            else f"Colour: {exhibit['colour']}", "", 8.5, GREY)
+        pdf.set_y(y + height + caption_h + 4)
 
     @staticmethod
     def _notes_and_signature(pdf: _ReportPDF, notes: tuple) -> None:
