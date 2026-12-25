@@ -138,7 +138,11 @@ class ChromaDBVectorStore:
         # filters (PB-17), e.g. {"colour": "red", "grid_col": "left"}: exact
         # metadata matches. ChromaDB needs "$and" when there is more than one.
         conditions = [{"session_id": session_id}] if session_id else []
-        conditions += [{key: value} for key, value in (filters or {}).items()]
+        for key, value in (filters or {}).items():
+            if key == "colour":  # an object with two possible colours matches either
+                conditions.append({"$or": [{"colour": value}, {"second_colour": value}]})
+            else:
+                conditions.append({key: value})
         if not conditions:
             where_filter = None
         elif len(conditions) == 1:
