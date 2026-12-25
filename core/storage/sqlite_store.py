@@ -362,9 +362,10 @@ class SQLiteMetadataStore:
         """Older databases were created before PB-17. CREATE TABLE IF NOT
         EXISTS does not add new columns to an existing table, so add them here."""
         existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(DETECTED_OBJECT)")}
-        for column in ("dominant_colour", "grid_cell"):
+        for column, sql_type in (("dominant_colour", "TEXT"), ("grid_cell", "TEXT"),
+                                 ("second_colour", "TEXT"), ("colour_confirmed", "INTEGER")):
             if column not in existing:
-                self._conn.execute(f"ALTER TABLE DETECTED_OBJECT ADD COLUMN {column} TEXT NULL")
+                self._conn.execute(f"ALTER TABLE DETECTED_OBJECT ADD COLUMN {column} {sql_type} NULL")
                 logger.info("Added column DETECTED_OBJECT.%s", column)
 
     @contextmanager
@@ -493,12 +494,12 @@ class SQLiteMetadataStore:
                     """INSERT INTO DETECTED_OBJECT
                        (object_id, frame_id, yolo_label, confidence,
                         bbox_x, bbox_y, bbox_w, bbox_h, crop_image_path, blip_caption,
-                        dominant_colour, grid_cell)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        dominant_colour, grid_cell, second_colour, colour_confirmed)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (obj.object_id, obj.frame_id, obj.yolo_label, obj.confidence,
                      obj.bbox.x, obj.bbox.y, obj.bbox.w, obj.bbox.h,
                      obj.crop_image_path, obj.blip_caption,
-                     obj.dominant_colour, obj.grid_cell),
+                     obj.dominant_colour, obj.grid_cell, obj.second_colour, obj.colour_confirmed),
                 )
             return True
         except sqlite3.Error:
@@ -511,7 +512,7 @@ class SQLiteMetadataStore:
         placeholders = ",".join("?" for _ in object_ids)
         rows = self._conn.execute(
             f"""SELECT do.object_id, do.yolo_label, do.confidence, do.blip_caption, do.crop_image_path,
-                       do.dominant_colour, do.grid_cell,
+                       do.dominant_colour, do.grid_cell, do.second_colour, do.colour_confirmed,
                        do.bbox_x, do.bbox_y, do.bbox_w, do.bbox_h,
                        f.session_id, f.frame_index, f.timestamp_sec, f.frame_image_path
                 FROM DETECTED_OBJECT do
@@ -541,7 +542,7 @@ class SQLiteMetadataStore:
         in app.py, which pairs exactly one caption with exactly one image."""
         rows = self._conn.execute(
             """SELECT do.object_id, do.yolo_label, do.confidence, do.crop_image_path,
-                      do.dominant_colour, do.grid_cell,
+                      do.dominant_colour, do.grid_cell, do.second_colour, do.colour_confirmed,
                       f.frame_id, f.frame_index, f.timestamp_sec, f.frame_image_path
                FROM DETECTED_OBJECT do
                JOIN FRAME f ON f.frame_id = do.frame_id
