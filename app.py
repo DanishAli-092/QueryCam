@@ -164,6 +164,7 @@ def render_session_picker(ctrl: QueryCamController) -> None:
     )
     if chosen and chosen != current:
         _switch_session(chosen, video_paths[chosen])
+        st.rerun()  # redraw the list with the new video, or the next choice is lost
 
 
 def _draw_system_status(ctrl: QueryCamController) -> None:
@@ -416,15 +417,21 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
             ctrl.update_ui_display(result.message)
 
             if result.success:
-                st.success(f"{result.message} ({result.keyframe_count} keyframes indexed "
-                           f"of {result.total_frames} sampled frames)")
+                st.session_state["_ingest_message"] = (
+                    f"{result.message} ({result.keyframe_count} keyframes indexed "
+                    f"of {result.total_frames} sampled frames)")
                 st.session_state.active_session_id = result.session_id
                 st.session_state["chat_display"] = []
                 st.session_state["_session_preview_path"] = st.session_state.get("_active_preview_path")
                 st.session_state["_query_video_seek_sec"] = 0
                 st.session_state["_exhibit"] = None
+                st.rerun()  # the sidebar was drawn before the ingestion: show the new video there
             else:
                 st.error(result.message)
+
+        # Saved before the rerun above, shown once.
+        if "_ingest_message" in st.session_state:
+            st.success(st.session_state.pop("_ingest_message"))
 
     # Everything below renders on EVERY rerun as long as a session is
     # active — not only right after the "Start Ingestion" button click.
