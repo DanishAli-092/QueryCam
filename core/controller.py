@@ -70,6 +70,16 @@ class QueryResult:
         self.evidence = evidence or []  # exhibits, see get_evidence()
 
 
+def _time_left_text(seconds: float) -> str:
+    """9000 -> "about 2 h 30 min left"."""
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "less than 1 min left"
+    if minutes < 60:
+        return f"about {minutes} min left"
+    return f"about {minutes // 60} h {minutes % 60} min left"
+
+
 class QueryCamController:
     def __init__(self) -> None:
         self.store = SQLiteMetadataStore(str(config.SQLITE_DB_PATH))
@@ -269,6 +279,7 @@ class QueryCamController:
         try:
             report("Loading BLIP-Base (GPU, float16)...")
             self.blip.load_model()
+            loop_start = time.perf_counter()
             for frame, frame_array in self.motion_filter.iter_keyframes(frames):
                 keyframe_count += 1
 
@@ -281,7 +292,14 @@ class QueryCamController:
                            "pausing for 2 seconds...")
                     time.sleep(2)
 
-                report(f"YOLOv11 + BLIP: keyframe {keyframe_count}/{total_keyframes}...")
+                # Time left = average time of the finished keyframes x keyframes left.
+                # The first few are skipped: they are slower than the rest.
+                finished = keyframe_count - 1
+                time_left = ""
+                if finished >= 5:
+                    seconds_each = (time.perf_counter() - loop_start) / finished
+                    time_left = f" ({_time_left_text(seconds_each * (total_keyframes - finished))})"
+                report(f"YOLOv11 + BLIP: keyframe {keyframe_count}/{total_keyframes}...{time_left}")
                 # Timing of each step, written to the log only (for finding
                 # the slow step). perf_counter() is a precise stopwatch.
                 t_start = time.perf_counter()
