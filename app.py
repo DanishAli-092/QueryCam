@@ -385,6 +385,13 @@ def render_results_gallery(ctrl: QueryCamController, session_id: str) -> None:
         st.divider()
 
 
+def _on_stop_ingestion() -> None:
+    """The click itself makes Streamlit end the running ingestion at its next
+    progress message; the controller then frees the GPU. Here only the message."""
+    st.session_state["_ingest_message"] = (
+        "warning", "Ingestion stopped. This video was not added to the list. Start it again to index it.")
+
+
 def render_ingestion_tab(ctrl: QueryCamController) -> None:
     st.subheader("Video Ingestion")
     st.caption("Upload local CCTV footage (MP4/AVI). Processing never leaves this machine.")
@@ -441,7 +448,10 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                                 help="Used only while a video is ingested. To use the other model "
                                      "for this video later, ingest it again.")
 
-        if st.button("Start Ingestion", type="primary"):
+        button_slot = st.empty()  # holds Start, and Stop while an ingestion is running
+        if button_slot.button("Start Ingestion", type="primary"):
+            button_slot.button("Stop Ingestion", on_click=_on_stop_ingestion,
+                               help="Stops after the current keyframe. The video is not added to the list.")
             with st.status("Starting ingestion...", expanded=True) as status_box:
                 def _on_progress(stage: str) -> None:
                     status_box.update(label=stage)
@@ -463,20 +473,22 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
 
             if result.success:
                 st.session_state["_ingest_message"] = (
-                    f"{result.message} ({result.keyframe_count} keyframes indexed "
-                    f"of {result.total_frames} sampled frames)")
+                    "success", f"{result.message} ({result.keyframe_count} keyframes indexed "
+                               f"of {result.total_frames} sampled frames)")
                 st.session_state.active_session_id = result.session_id
                 st.session_state["chat_display"] = []
                 st.session_state["_session_preview_path"] = st.session_state.get("_active_preview_path")
                 st.session_state["_query_video_seek_sec"] = 0
                 st.session_state["_exhibit"] = None
-                st.rerun()  # the sidebar was drawn before the ingestion: show the new video there
             else:
-                st.error(result.message)
+                st.session_state["_ingest_message"] = ("error", result.message)
+            # Run the page again: the sidebar shows the new video, and Start is back.
+            st.rerun()
 
-        # Saved before the rerun above, shown once.
+        # Saved before the page ran again (above or by the Stop button), shown once.
         if "_ingest_message" in st.session_state:
-            st.success(st.session_state.pop("_ingest_message"))
+            kind, text = st.session_state.pop("_ingest_message")
+            {"success": st.success, "error": st.error, "warning": st.warning}[kind](text)
 
     # Everything below renders on EVERY rerun as long as a session is
     # active — not only right after the "Start Ingestion" button click.
