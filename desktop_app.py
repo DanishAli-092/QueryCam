@@ -54,6 +54,7 @@ PORT = 8765          # fixed, non-default port to avoid colliding with a dev ins
 WINDOW_TITLE = "QueryCam"
 ICON_PATH = APP_DIR / "assets" / "logo.ico"
 STARTUP_TIMEOUT_SEC = 60.0   # the exe unpacks and imports slower than plain python
+CONNECTION_TIMEOUT_SEC = 30  # how long the server waits for the page before it closes the connection
 
 # Where the Streamlit/YOLO/BLIP/Qwen backend's console output goes when run
 # under the desktop shell. Writing to a real file (instead of an unread
@@ -77,6 +78,14 @@ STREAMLIT_FLAGS = [
 def run_streamlit_server() -> None:
     """Runs `streamlit run app.py` inside THIS process (child process only)."""
     from streamlit.web import cli as streamlit_cli
+    from streamlit.web.server import server as streamlit_server
+
+    # The server regularly asks the page "are you there?". With Streamlit's own
+    # values it waits only 1 second for the reply, so a short pause cut the
+    # connection, and a lost connection stops a running ingestion. The timeout
+    # cannot be longer than the interval, so both are set.
+    streamlit_server.TORNADO_SETTINGS["websocket_ping_interval"] = CONNECTION_TIMEOUT_SEC
+    streamlit_server.TORNADO_SETTINGS["websocket_ping_timeout"] = CONNECTION_TIMEOUT_SEC
 
     sys.argv = ["streamlit", "run", str(STREAMLIT_ENTRY), *STREAMLIT_FLAGS]
     sys.exit(streamlit_cli.main())
