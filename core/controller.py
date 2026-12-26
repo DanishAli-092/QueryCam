@@ -180,7 +180,9 @@ class QueryCamController:
         try:
             with gpu_locked(Phase.INGESTION, self.orchestrator):
                 _report("Extracting frames (OpenCV motion filter, 5FPS, max 960px)...")
-                frames = self.motion_filter.extract_frames(video_path, session.session_id)
+                frames = self.motion_filter.extract_frames(
+                    video_path, session.session_id,
+                    on_progress=lambda pct: _report(f"Extracting frames (motion filter): {pct}%..."))
                 self.motion_filter.compute_timestamps(video_path)
 
                 # All sampled frames in one transaction (one disk commit)
@@ -248,9 +250,18 @@ class QueryCamController:
             return IngestionResult(False, f"Ingestion failed: {type(e).__name__}: {e}",
                                    session_id=session.session_id)
 
+        except BaseException:
+            # Not an error: the user pressed Stop (or changed something on the
+            # page), and Streamlit ends the running script with its stop signal.
+            if not completed:
+                self.store.log_system_event(user_id, "INGESTION_STOPPED",
+                                            f"session={session.session_id}: stopped before it was complete")
+            raise
+
         finally:
             if not completed:
                 self.store.update_session_status(session.session_id, "Failed")
+                self.motion_filter.clear_cache()  # keyframes that were still waiting in RAM
             # Stop + snapshot the timeline regardless of success/failure,
             # so even a failed run leaves a VRAM history behind to debug.
             self.orchestrator.vram_sentinel.stop_recording()
@@ -427,8 +438,11 @@ class QueryCamController:
                             len(boxes) - len(new_indices), save_sec,
                             total_sec - yolo_sec - blip_sec - save_sec, total_sec)
         finally:
-            report("Unloading BLIP, releasing VRAM...")
+            # First the unload, then the message: after a stop, the message
+            # raises Streamlit's stop signal again and would skip the unload.
+            logger.info("Unloading BLIP, releasing VRAM...")
             self.blip.unload_memory()
+            report("BLIP unloaded, VRAM released.")
 
         # A static object is still saved once per static_object_resave_sec with
         # its own timestamp, so "how long was the car there?" still works.
