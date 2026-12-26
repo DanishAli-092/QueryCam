@@ -166,7 +166,10 @@ class SecurityConfig:
 
 @dataclass(frozen=True)
 class ModelPaths:
+    # Two detectors with the same classes and input size. The user picks one
+    # for each video: "Fast" (YOLO11n) or "Detailed" (YOLO11s, slower).
     yolo_onnx: Path = MODEL_WEIGHTS_DIR / "querycam_main_n_960x544.onnx"
+    yolo_onnx_detailed: Path = MODEL_WEIGHTS_DIR / "querycam_main_s_960x544.onnx"
     blip_model_id: str = "Salesforce/blip-image-captioning-base"
     sentence_transformer_id: str = "sentence-transformers/all-MiniLM-L6-v2"
     qwen_gguf: Path = MODEL_WEIGHTS_DIR / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
