@@ -11,6 +11,7 @@ import base64
 import html
 import logging
 import shutil
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -30,6 +31,7 @@ logger = logging.getLogger("querycam.app")
 logging.basicConfig(level=logging.INFO)
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 LOGO_URI = "data:image/svg+xml;base64," + base64.b64encode((ASSETS_DIR / "logo.svg").read_bytes()).decode()
+STATUS_REFRESH_SEC = 3  # how often the sidebar status updates by itself
 st.set_page_config(page_title="QueryCam", page_icon=str(ASSETS_DIR / "logo.ico"), layout="wide")
 
 st.markdown(
@@ -164,10 +166,7 @@ def render_session_picker(ctrl: QueryCamController) -> None:
         _switch_session(chosen, video_paths[chosen])
 
 
-def render_system_status_sidebar(ctrl: QueryCamController) -> None:
-    if st.button("Refresh status", use_container_width=True):
-        st.rerun()
-
+def _draw_system_status(ctrl: QueryCamController) -> None:
     stats = get_system_stats()
 
     st.markdown('<div class="qc-card-title">VRAM (4GB budget)</div>', unsafe_allow_html=True)
@@ -199,6 +198,32 @@ def render_system_status_sidebar(ctrl: QueryCamController) -> None:
             text = f"Locked ({phase})" if m["loaded"] else "Released"
         badges.append(_pill(f"{m['name']}: {text}", kind))
     st.markdown("".join(badges), unsafe_allow_html=True)
+
+
+@st.fragment(run_every=STATUS_REFRESH_SEC)
+def render_system_status_sidebar(ctrl: QueryCamController) -> None:
+    """A fragment that re-runs by itself every few seconds, so the GPU, CPU and
+    model status stay correct without a click. Streamlit pauses it while an
+    ingestion is running; _update_status_during_ingestion() covers that time."""
+    if st.button("Refresh status", use_container_width=True):
+        st.rerun()
+    slot = st.empty()  # one place that is replaced, not added to
+    st.session_state["_status_slot"] = slot
+    with slot.container():
+        _draw_system_status(ctrl)
+
+
+def _update_status_during_ingestion(ctrl: QueryCamController) -> None:
+    """Called at every ingestion step, but redraws at most once per 2 seconds
+    (one reading takes about 0.2 s). A display error must never stop the ingestion."""
+    if time.monotonic() - st.session_state.get("_status_drawn_at", 0.0) < 2.0:
+        return
+    try:
+        with st.session_state["_status_slot"].container():
+            _draw_system_status(ctrl)
+    except Exception:
+        logger.exception("Could not update the sidebar status")
+    st.session_state["_status_drawn_at"] = time.monotonic()
 
 
 def render_hardware_proof(ctrl: QueryCamController, session_id: str) -> None:
@@ -375,6 +400,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                 def _on_progress(stage: str) -> None:
                     status_box.update(label=stage)
                     status_box.write(stage)
+                    _update_status_during_ingestion(ctrl)
 
                 result = ctrl.process_video_ingestion(
                     str(dest_path),
