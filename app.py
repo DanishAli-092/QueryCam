@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import html
 import logging
+import math
 import shutil
 import time
 from pathlib import Path
@@ -32,6 +33,7 @@ logging.basicConfig(level=logging.INFO)
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 LOGO_URI = "data:image/svg+xml;base64," + base64.b64encode((ASSETS_DIR / "logo.svg").read_bytes()).decode()
 STATUS_REFRESH_SEC = 3  # how often the sidebar status updates by itself
+KEYFRAMES_PER_PAGE = 20  # result pictures shown at one time in the ingestion tab
 st.set_page_config(page_title="QueryCam", page_icon=str(ASSETS_DIR / "logo.ico"), layout="wide")
 
 st.markdown(
@@ -340,6 +342,49 @@ def render_login(ctrl: QueryCamController) -> None:
                 (st.success if result.success else st.error)(result.message)
 
 
+@st.fragment
+def render_results_gallery(ctrl: QueryCamController, session_id: str) -> None:
+    """Shows the keyframes with detections, one page at a time. A long video has
+    thousands of pictures; drawing them all at once made the page lose its
+    connection to the app. A fragment, so changing the page redraws only this part."""
+    st.markdown("**Processed results** (keyframes with detections)")
+    frames: dict[str, dict] = {}
+    for d in ctrl.get_session_gallery(session_id):
+        frames.setdefault(d["frame_id"], {
+            "timestamp_sec": d["timestamp_sec"],
+            "frame_image_path": d["frame_image_path"],
+            "objects": [],
+        })["objects"].append(d)
+    if not frames:
+        st.caption("No detections yet for the active session.")
+        return
+
+    blocks = list(frames.values())
+    pages = math.ceil(len(blocks) / KEYFRAMES_PER_PAGE)
+    page = 1
+    if pages > 1:
+        page = st.number_input(f"Page (1 to {pages})", min_value=1, max_value=pages,
+                               key=f"gallery_page_{session_id}")
+    start = (page - 1) * KEYFRAMES_PER_PAGE
+    shown = blocks[start:start + KEYFRAMES_PER_PAGE]
+    st.caption(f"Keyframes {start + 1} to {start + len(shown)} of {len(blocks)}")
+
+    for block in shown:
+        st.image(block["frame_image_path"], width=480)
+        st.caption(f"{block['timestamp_sec']:.2f}s — {len(block['objects'])} detection(s)")
+
+        obj_cols = st.columns(min(len(block["objects"]), 5))
+        for i, obj in enumerate(block["objects"]):
+            with obj_cols[i % len(obj_cols)]:
+                st.image(obj["crop_image_path"], width=120)
+                st.caption(f"{obj['yolo_label']} ({obj['confidence']:.2f})")
+                if obj.get("dominant_colour"):
+                    colour = colour_text(obj["dominant_colour"], obj.get("second_colour"),
+                                         obj.get("colour_confirmed"))
+                    st.caption(f"{colour} · {obj['grid_cell']}")
+        st.divider()
+
+
 def render_ingestion_tab(ctrl: QueryCamController) -> None:
     st.subheader("Video Ingestion")
     st.caption("Upload local CCTV footage (MP4/AVI). Processing never leaves this machine.")
@@ -444,33 +489,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
             st.markdown("**Processed video** (bounding boxes drawn on frames)")
             st.video(processed_path)
 
-        detections = ctrl.get_session_gallery(session_id)
-        st.markdown("**Processed results** (keyframes with detections)")
-        if not detections:
-            st.caption("No detections yet for the active session.")
-        else:
-            frames: dict[str, dict] = {}
-            for d in detections:
-                frames.setdefault(d["frame_id"], {
-                    "timestamp_sec": d["timestamp_sec"],
-                    "frame_image_path": d["frame_image_path"],
-                    "objects": [],
-                })["objects"].append(d)
-
-            for frame_id, block in frames.items():
-                st.image(block["frame_image_path"], width=480)
-                st.caption(f"{block['timestamp_sec']:.2f}s — {len(block['objects'])} detection(s)")
-
-                obj_cols = st.columns(min(len(block["objects"]), 5))
-                for i, obj in enumerate(block["objects"]):
-                    with obj_cols[i % len(obj_cols)]:
-                        st.image(obj["crop_image_path"], width=120)
-                        st.caption(f"{obj['yolo_label']} ({obj['confidence']:.2f})")
-                        if obj.get("dominant_colour"):
-                            colour = colour_text(obj["dominant_colour"], obj.get("second_colour"),
-                                                 obj.get("colour_confirmed"))
-                            st.caption(f"{colour} · {obj['grid_cell']}")
-                st.divider()
+        render_results_gallery(ctrl, session_id)
 
 
 def render_query_tab(ctrl: QueryCamController) -> None:
