@@ -289,6 +289,7 @@ class PDFExporter:
                    ("File size", _file_size(video["video_path"])),
                    ("Duration", f"{_duration(video)}, {video['total_frames']} frames at {video['fps']:.2f} FPS"),
                    ("Added to QueryCam", _local_time(video["upload_time"])),
+                   ("Detection model", video.get("detector") or "Not recorded (video added before this was saved)"),
                    ("Objects detected", f"{video['object_count']} objects in {video['frame_count']} frames"),
                    ("Session ID", session_id)], (45, 125))
         pdf.ln(7)
