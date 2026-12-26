@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS VIDEO_SESSION (
     upload_time        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     processing_status  TEXT NOT NULL DEFAULT 'Pending'
                        CHECK (processing_status IN ('Pending','Processing','Completed','Failed')),
+    detector           TEXT NULL,      -- YOLO model used; NULL = ingested before this was saved
     FOREIGN KEY (user_id) REFERENCES USER(user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_session_user   ON VIDEO_SESSION (user_id, session_id);
