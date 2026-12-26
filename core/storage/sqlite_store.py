@@ -359,14 +359,17 @@ class SQLiteMetadataStore:
         logger.info("SQLite schema verified/initialized at %s", self.db_path)
 
     def _add_missing_columns(self) -> None:
-        """Older databases were created before PB-17. CREATE TABLE IF NOT
-        EXISTS does not add new columns to an existing table, so add them here."""
-        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(DETECTED_OBJECT)")}
-        for column, sql_type in (("dominant_colour", "TEXT"), ("grid_cell", "TEXT"),
-                                 ("second_colour", "TEXT"), ("colour_confirmed", "INTEGER")):
+        """Older databases do not have the newer columns. CREATE TABLE IF NOT
+        EXISTS does not add columns to an existing table, so add them here."""
+        for table, column, sql_type in (("DETECTED_OBJECT", "dominant_colour", "TEXT"),
+                                        ("DETECTED_OBJECT", "grid_cell", "TEXT"),
+                                        ("DETECTED_OBJECT", "second_colour", "TEXT"),
+                                        ("DETECTED_OBJECT", "colour_confirmed", "INTEGER"),
+                                        ("VIDEO_SESSION", "detector", "TEXT")):
+            existing = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if column not in existing:
-                self._conn.execute(f"ALTER TABLE DETECTED_OBJECT ADD COLUMN {column} {sql_type} NULL")
-                logger.info("Added column DETECTED_OBJECT.%s", column)
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type} NULL")
+                logger.info("Added column %s.%s", table, column)
 
     @contextmanager
     def _cursor(self) -> Iterator[sqlite3.Cursor]:
@@ -410,10 +413,10 @@ class SQLiteMetadataStore:
         with self._cursor() as cur:
             cur.execute(
                 """INSERT INTO VIDEO_SESSION
-                   (session_id, user_id, video_path, fps, total_frames, processing_status)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (session_id, user_id, video_path, fps, total_frames, processing_status, detector)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (session.session_id, session.user_id, session.video_path,
-                 session.fps, session.total_frames, session.processing_status),
+                 session.fps, session.total_frames, session.processing_status, session.detector),
             )
         return session.session_id
 
@@ -426,7 +429,7 @@ class SQLiteMetadataStore:
         """Sessions of one user that finished ingestion, newest first.
         Sessions stuck in 'Processing' or 'Failed' are left out."""
         rows = self._conn.execute(
-            """SELECT session_id, video_path, upload_time
+            """SELECT session_id, video_path, upload_time, detector
                FROM VIDEO_SESSION
                WHERE user_id = ? AND processing_status = 'Completed'
                ORDER BY upload_time DESC""",
@@ -438,7 +441,7 @@ class SQLiteMetadataStore:
         """The video's details for the PDF report, with the number of detected
         objects and the number of frames they were found in."""
         row = self._conn.execute(
-            """SELECT vs.video_path, vs.fps, vs.total_frames, vs.upload_time,
+            """SELECT vs.video_path, vs.fps, vs.total_frames, vs.upload_time, vs.detector,
                       COUNT(do.object_id) AS object_count,
                       COUNT(DISTINCT do.frame_id) AS frame_count
                FROM VIDEO_SESSION vs
