@@ -146,7 +146,11 @@ def render_session_picker(ctrl: QueryCamController) -> None:
 
     session_ids = [s["session_id"] for s in sessions]
     video_paths = {s["session_id"]: s["video_path"] for s in sessions}
-    labels = {s["session_id"]: f"{Path(s['video_path']).name} · {s['upload_time']}" for s in sessions}
+    labels = {}
+    for s in sessions:
+        # "Fast" or "Detailed"; empty for videos ingested before the model name was saved.
+        model = f" · {s['detector'].split()[0]}" if s["detector"] else ""
+        labels[s["session_id"]] = f"{Path(s['video_path']).name}{model} · {s['upload_time']}"
 
     current = st.session_state.get("active_session_id")
     chosen = st.selectbox(
@@ -359,6 +363,13 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
             value=not is_very_long,
         )
 
+        detector_labels = {"Fast": "Fast (recommended)",
+                           "Detailed": "Detailed (slower, better at finding bags)"}
+        detector = st.selectbox("Detection model", ctrl.available_detectors(),
+                                format_func=lambda name: detector_labels[name],
+                                help="Used only while a video is ingested. To use the other model "
+                                     "for this video later, ingest it again.")
+
         if st.button("Start Ingestion", type="primary"):
             with st.status("Starting ingestion...", expanded=True) as status_box:
                 def _on_progress(stage: str) -> None:
@@ -370,6 +381,7 @@ def render_ingestion_tab(ctrl: QueryCamController) -> None:
                     st.session_state.user_id,
                     progress_callback=_on_progress,
                     render_full_video=render_full_video,
+                    detector=detector,
                 )
                 status_box.update(
                     label="Ingestion complete" if result.success else "Ingestion failed",
