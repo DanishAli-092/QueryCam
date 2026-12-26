@@ -58,6 +58,7 @@ class VideoSession:
     session_id: str = field(default_factory=_new_uuid)
     upload_time: datetime = field(default_factory=datetime.utcnow)
     processing_status: str = "Pending"  # Pending|Processing|Completed|Failed
+    detector: str | None = None  # YOLO model used, e.g. "Fast (querycam_main_n_960x544)"
 
 
 @dataclass
