@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 import cv2
 import numpy as np
@@ -111,7 +111,8 @@ class OpenCVMotionFilter:
     # extract_frames() -> List[Frame] — SDS Class Diagram
     # ------------------------------------------------------------------ #
 
-    def extract_frames(self, video_path: str, session_id: str) -> list[Frame]:
+    def extract_frames(self, video_path: str, session_id: str,
+                       on_progress: Callable[[int], None] | None = None) -> list[Frame]:
         """
         Single decode pass:
           1. Downsample native FPS -> self.fps_target (temporal downsampling),
@@ -158,7 +159,16 @@ class OpenCVMotionFilter:
             if self.use_mog2 else None)
         warmup_samples = int(round(self.warmup_sec * self.fps_target))
 
+        total_native = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        next_report_pct = 5
+
         while True:
+            # Every 5%: tell the page how far we are. This is also the moment
+            # when a click on Stop takes effect.
+            if on_progress is not None and total_native > 0 and native_index * 100 >= next_report_pct * total_native:
+                on_progress(next_report_pct)
+                next_report_pct += 5
+
             if native_index % sample_stride != 0:
                 # Fast-forward non-sampled frames without decoding pixel data
                 if not cap.grab():
