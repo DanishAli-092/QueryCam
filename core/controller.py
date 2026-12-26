@@ -80,6 +80,9 @@ class QueryCamController:
         self.orchestrator.vram_sentinel.start()
 
         self.motion_filter = OpenCVMotionFilter()
+        # The two detectors the user can choose from when uploading a video.
+        self.detectors = {"Fast": config.MODELS.yolo_onnx, "Detailed": config.MODELS.yolo_onnx_detailed}
+        self.detector_name = "Fast"
         self.yolo = YOLOv11Detector()
         self.encoder = SentenceTransformerEncoder()
 
@@ -89,7 +92,6 @@ class QueryCamController:
         self.rag_engine = RAGEngine(encoder=self.encoder, vector_store=self.vector_store,
                                     metadata_store=self.store, llm=self.qwen, orchestrator=self.orchestrator)
         self.pdf_exporter = PDFExporter()
-        self._cpu_models_loaded = False
 
         # Per-session proof-of-constraint data (SDS §3.2 visibility) — kept
         # in-memory on the controller instance (which itself lives in
@@ -100,15 +102,27 @@ class QueryCamController:
         self._session_frame_stats: dict[str, dict] = {}
 
     def _ensure_cpu_models_loaded(self) -> None:
-        if self._cpu_models_loaded:
-            return
-        self.yolo.load_model()
-        self.encoder.load_model()
-        self._cpu_models_loaded = True
+        if not self.yolo.is_loaded:
+            self.yolo.load_model()
+        if not self.encoder.is_loaded:
+            self.encoder.load_model()
+
+    def available_detectors(self) -> list[str]:
+        """The detectors whose model file is on this computer."""
+        return [name for name, path in self.detectors.items() if path.exists()] or ["Fast"]
+
+    def _select_detector(self, name: str) -> None:
+        """Switches between Fast and Detailed. The old model is unloaded first,
+        so only one YOLO model is in RAM at a time."""
+        if name != self.detector_name:
+            self.yolo.unload_memory()
+            self.yolo = YOLOv11Detector(model_path=str(self.detectors[name]))
+            self.detector_name = name
 
     def process_video_ingestion(self, video_path: str, user_id: int,
                                 progress_callback: Callable[[str], None] | None = None,
-                                render_full_video: bool = True) -> IngestionResult:
+                                render_full_video: bool = True,
+                                detector: str = "Fast") -> IngestionResult:
         def _report(stage: str) -> None:
             logger.info(stage)
             if progress_callback is not None:
@@ -121,8 +135,9 @@ class QueryCamController:
             self.store.log_system_event(user_id, "INGESTION_REJECTED", str(e))
             return IngestionResult(False, f"Video rejected: {e}")
 
-        _report("Loading YOLOv11 + Sentence-Encoder (CPU)...")
+        _report(f"Loading YOLOv11 {detector} + Sentence-Encoder (CPU)...")
         try:
+            self._select_detector(detector)
             self._ensure_cpu_models_loaded()
         except Exception as e:
             # e.g. missing ONNX file or sentence-transformer not in the cache
@@ -136,7 +151,8 @@ class QueryCamController:
         cap.release()
 
         session = VideoSession(user_id=user_id, video_path=video_path,
-                               fps=int(native_fps), total_frames=total_native_frames)
+                               fps=int(native_fps), total_frames=total_native_frames,
+                               detector=f"{detector} ({self.detectors[detector].stem})")
         self.store.save_video_session(session)
         self.store.update_session_status(session.session_id, "Processing")
 
@@ -210,7 +226,7 @@ class QueryCamController:
             self.store.log_system_event(
                 user_id, "INGESTION",
                 f"session={session.session_id}: {len(frames)} frames, {keyframe_count} keyframes, "
-                f"{object_count} objects indexed")
+                f"{object_count} objects indexed, detector {session.detector}")
             return IngestionResult(True, "Ingestion complete.", session_id=session.session_id,
                                    total_frames=len(frames), keyframe_count=keyframe_count)
 
@@ -697,7 +713,7 @@ class QueryCamController:
         return {
             "gpu_lock_phase": phase,
             "models": [
-                {"key": "yolo", "name": "YOLOv11n (CPU)", "loaded": self.yolo.is_loaded, "gpu": False},
+                {"key": "yolo", "name": f"YOLOv11 {self.detector_name} (CPU)", "loaded": self.yolo.is_loaded, "gpu": False},
                 {"key": "encoder", "name": "Sentence-Encoder (CPU)", "loaded": self.encoder.is_loaded, "gpu": False},
                 {"key": "blip", "name": "BLIP-Base (GPU)", "loaded": self.blip.is_loaded, "gpu": True},
                 {"key": "qwen", "name": "Qwen2.5-1.5B (GPU)", "loaded": self.qwen.is_loaded, "gpu": True},
