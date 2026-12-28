@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import config
-from core.ingestion.attributes import colour_text, parse_query_attributes, unconfirmed_colour
+from core.ingestion.attributes import colour_text, parse_query_attributes, unconfirmed_colour, vehicle_labels
 from core.models.qwen_llm import QwenLLMEngine
 from core.models.sentence_encoder import SentenceTransformerEncoder
 from core.orchestration.gpu_mutex import GPUMutexOrchestrator, Phase, gpu_locked
@@ -83,15 +83,17 @@ class RAGEngine:
         # PB-17: colour / position words in the question become an exact
         # metadata filter ("person in red on the left" -> red AND left).
         filters = parse_query_attributes(query_text)
+        # A question about a car searches only in objects that YOLO labelled "car".
+        labels = vehicle_labels(query_text)
         hits = []
         missing_colour = None
         if filters:
             _report(f"Filtering by {filters}...")
-            hits = self._search(query_vector, session_id, filters)
+            hits = self._search(query_vector, session_id, filters, labels)
         if not hits:
             # No filter words, or nothing matched them (e.g. a video ingested
             # before PB-17 has no colour data): plain semantic search.
-            hits = self._search(query_vector, session_id, None)
+            hits = self._search(query_vector, session_id, None, labels)
             missing_colour = filters.get("colour")  # the controller warns the user
         if not hits:
             logger.info("RAGEngine: no relevant hits for session=%s query=%r", session_id, query_text)
@@ -145,13 +147,14 @@ class RAGEngine:
                          missing_colour=missing_colour,
                          unconfirmed_colour=unconfirmed_colour(query_text, captions))
 
-    def _search(self, query_vector, session_id: str, filters: dict | None) -> list[dict]:
+    def _search(self, query_vector, session_id: str, filters: dict | None,
+                labels: list[str]) -> list[dict]:
         """Candidate search, best match first, keeping only close matches.
         Without the distance check the search always returns results, even
         for something that is not in the video (TC-08)."""
         candidates = max(self.top_k, config.PIPELINE.rag_candidates)
         hits = self.vector_store.similarity_search(query_vector, top_k=candidates,
-                                                   session_id=session_id, filters=filters)
+                                                   session_id=session_id, filters=filters, labels=labels)
         limit = self.max_distance_filtered if filters else self.max_distance
         hits = [h for h in hits if h["distance"] <= limit]
         if filters and "colour" in filters:
