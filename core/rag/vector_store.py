@@ -125,6 +125,7 @@ class ChromaDBVectorStore:
         top_k: int = config.PIPELINE.rag_top_k,
         session_id: str | None = None,
         filters: dict | None = None,
+        labels: list[str] | None = None,
     ) -> list[dict]:
         """
         Returns the Top-K most relevant context chunks (SDS Sequence
@@ -143,6 +144,8 @@ class ChromaDBVectorStore:
                 conditions.append({"$or": [{"colour": value}, {"second_colour": value}]})
             else:
                 conditions.append({key: value})
+        if labels:  # only objects with one of these YOLO labels, e.g. ["car"]
+            conditions.append({"yolo_label": {"$in": labels}})
         if not conditions:
             where_filter = None
         elif len(conditions) == 1:
