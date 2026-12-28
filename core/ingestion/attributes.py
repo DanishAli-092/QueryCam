@@ -150,6 +150,22 @@ _QUERY_ROWS = {"top": "top", "upper": "top", "bottom": "bottom", "lower": "botto
 _QUERY_COLS = {"left": "left", "right": "right", "center": "center", "centre": "center"}
 
 
+# Vehicle words in a question -> the YOLO labels they mean.
+_ALL_VEHICLES = ("car", "bus", "truck", "motorcycle", "bicycle")
+_VEHICLE_WORDS = {
+    "car": ("car",), "cars": ("car",), "bus": ("bus",), "buses": ("bus",),
+    "truck": ("truck",), "trucks": ("truck",),
+    "motorcycle": ("motorcycle",), "motorcycles": ("motorcycle",), "motorbike": ("motorcycle",),
+    "bicycle": ("bicycle",), "bicycles": ("bicycle",),
+    "bike": ("motorcycle", "bicycle"), "bikes": ("motorcycle", "bicycle"),
+    "vehicle": _ALL_VEHICLES, "vehicles": _ALL_VEHICLES,
+}
+# With one of these words the question is about a person ("man near a car").
+_PEOPLE_WORDS = {"person", "persons", "people", "man", "men", "woman", "women", "boy", "girl",
+                 "lady", "guy", "child", "kid", "someone", "anyone", "who", "he", "she",
+                 "driver", "rider", "officer"}
+
+
 # Colour words that people use but that are not stored as a colour name.
 _OTHER_COLOUR_WORDS = {"grey", "pink", "brown", "maroon", "navy", "silver", "violet",
                        "golden", "beige", "cream"}
@@ -171,6 +187,19 @@ def unconfirmed_colour(query_text: str, captions: list[str]) -> str | None:
                 and word not in caption_words):
             return word
     return None
+
+
+def vehicle_labels(query_text: str) -> list[str]:
+    """YOLO labels to search in when the question is only about a vehicle:
+    "where is a white car" -> ["car"]. Empty list = search in all objects.
+
+    BLIP sometimes writes "a car" for a small, blurred person. YOLO's label is
+    more reliable for vehicles, so only objects with that label are searched.
+    """
+    words = re.findall(r"[a-z]+", query_text.lower())
+    if _PEOPLE_WORDS & set(words):
+        return []
+    return sorted({label for word in words for label in _VEHICLE_WORDS.get(word, ())})
 
 
 def parse_query_attributes(query_text: str) -> dict:
