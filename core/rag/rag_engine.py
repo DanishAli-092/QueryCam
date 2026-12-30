@@ -138,8 +138,10 @@ class RAGEngine:
                 answer_text = self.llm.generate_answer(prompt=query_text, context=context_strings,
                                                        orchestrator=self.orchestrator)
             finally:
-                _report("Unloading Qwen, releasing VRAM...")
+                # Unload first: if the page was closed, _report() stops the script
+                # here, and Qwen would stay on the GPU.
                 self.llm.unload_memory()
+                _report("Qwen unloaded, VRAM released.")
         _report("✅ GPU lock released — Qwen idle.")
 
         return RAGAnswer(answer_text=answer_text, context_object_ids=deduped_object_ids,
