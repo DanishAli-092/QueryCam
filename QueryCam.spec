@@ -10,7 +10,8 @@
 #     dist\QueryCam\data\weights\    YOLO ONNX + Qwen GGUF
 #     dist\QueryCam\data\hf_cache\   BLIP + MiniLM HuggingFace cache
 #
-# Status: written but not yet built or tested (TC-26, TC-27 pending).
+# Status: built and tested on the project laptop (30-Dec-2026).
+# TC-26 and TC-27 (a computer without Python) are pending.
 
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, collect_submodules, copy_metadata
 
@@ -45,6 +46,7 @@ for package in ("streamlit", "transformers", "tokenizers", "huggingface-hub", "s
 hiddenimports += collect_submodules("core") + collect_submodules("dto") + [
     "config", "pandas", "cv2", "bcrypt", "fpdf", "psutil", "PIL",
     "onnxruntime", "sentence_transformers", "transformers", "torch",
+    "scipy._cyutility",   # used by scipy's compiled files, PyInstaller does not see it
 ]
 
 a = Analysis(
