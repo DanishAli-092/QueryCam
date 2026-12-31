@@ -75,8 +75,25 @@ STREAMLIT_FLAGS = [
 ]
 
 
+class _QuietPopen(subprocess.Popen):
+    """Exe only. QueryCam.exe has no console, so every small program it starts
+    (nvidia-smi, ffmpeg) would open a black window, and the missing keyboard
+    input can raise "The handle is invalid". This hides the window and gives
+    the program an empty input."""
+
+    def __init__(self, *args, **kwargs):
+        for stream in ("stdin", "stderr"):
+            if kwargs.get(stream) is None:
+                kwargs[stream] = subprocess.DEVNULL
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        super().__init__(*args, **kwargs)
+
+
 def run_streamlit_server() -> None:
     """Runs `streamlit run app.py` inside THIS process (child process only)."""
+    if FROZEN:
+        subprocess.Popen = _QuietPopen
+
     from streamlit.web import cli as streamlit_cli
     from streamlit.web.server import server as streamlit_server
 
